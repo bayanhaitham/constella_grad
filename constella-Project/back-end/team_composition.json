@@ -1,0 +1,127 @@
+{
+  "team": [
+    {
+      "employee_id": "a9ee8b7f-a0ee-4d55-a958-a7b3d49c870e",
+      "employee_email": "basmala.mohamed@constella.com",
+      "employee_filename": "Basmala Mohamed",
+      "assignments": [
+        {
+          "task_name": "Project Planning",
+          "start_day": 0,
+          "end_day": 2,
+          "skills_match": [
+            "project management"
+          ],
+          "missing_skills": [
+            "agile methodologies"
+          ],
+          "semantic_match_score": 0.6998008489608765
+        }
+      ]
+    },
+    {
+      "employee_id": "e556481b-2027-4c83-8452-173f9ae188a6",
+      "employee_email": "mohamed.ismail@constella.com",
+      "employee_filename": "Mohamed Ismail",
+      "assignments": [
+        {
+          "task_name": "Testing and Deployment",
+          "start_day": 14,
+          "end_day": 18,
+          "skills_match": [
+            "testing"
+          ],
+          "missing_skills": [
+            "ci/cd",
+            "deployment"
+          ],
+          "semantic_match_score": 0.5533844828605652
+        }
+      ]
+    },
+    {
+      "employee_id": "a18fa252-d1c4-4137-b404-d686f6398bbc",
+      "employee_email": "muhammedhany510@gmail.com",
+      "employee_filename": "Muhammed Hany",
+      "assignments": [
+        {
+          "task_name": "Microservices Architecture",
+          "start_day": 2,
+          "end_day": 6,
+          "skills_match": [],
+          "missing_skills": [
+            "system design",
+            "microservices"
+          ],
+          "semantic_match_score": 0.352997362613678
+        },
+        {
+          "task_name": "Docker-Compose Configuration",
+          "start_day": 6,
+          "end_day": 8,
+          "skills_match": [],
+          "missing_skills": [
+            "docker-compose",
+            "environment configuration"
+          ],
+          "semantic_match_score": 0.18325883150100708
+        },
+        {
+          "task_name": "Kubernetes Orchestration",
+          "start_day": 8,
+          "end_day": 12,
+          "skills_match": [],
+          "missing_skills": [
+            "orchestration",
+            "kubernetes"
+          ],
+          "semantic_match_score": 0.34749937057495117
+        },
+        {
+          "task_name": "Monitoring and Logging",
+          "start_day": 12,
+          "end_day": 14,
+          "skills_match": [],
+          "missing_skills": [
+            "prometheus",
+            "logging",
+            "grafana"
+          ],
+          "semantic_match_score": 0.3063570261001587
+        }
+      ]
+    },
+    {
+      "employee_id": "41f93028-bc96-49d2-86cd-8c2dc5b95fc5",
+      "employee_email": "bayanistanbli@gmail.com",
+      "employee_filename": "bayan",
+      "assignments": [
+        {
+          "task_name": "Containerization",
+          "start_day": 2,
+          "end_day": 6,
+          "skills_match": [],
+          "missing_skills": [
+            "docker",
+            "containerization"
+          ],
+          "semantic_match_score": 0.28732830286026
+        },
+        {
+          "task_name": "Asynchronous Communication",
+          "start_day": 12,
+          "end_day": 14,
+          "skills_match": [],
+          "missing_skills": [
+            "rabbitmq",
+            "kafka",
+            "message queue"
+          ],
+          "semantic_match_score": 0.28314870595932007
+        }
+      ]
+    }
+  ],
+  "unassigned_tasks": [],
+  "rationale": "Requested a team of 5. Formed a team of 4 based on semantic skill matching and availability. 0 tasks could not be assigned."
+}
