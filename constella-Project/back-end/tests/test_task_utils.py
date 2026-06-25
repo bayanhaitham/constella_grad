@@ -25,8 +25,8 @@ class WorkloadStatusTests(unittest.TestCase):
     def test_status_boundaries(self):
         self.assertEqual(workload_status(3.99), "Available")
         self.assertEqual(workload_status(4), "Busy")
-        self.assertEqual(workload_status(7.5), "Busy")
-        self.assertEqual(workload_status(7.51), "Overloaded")
+        self.assertEqual(workload_status(8), "Busy")
+        self.assertEqual(workload_status(8.01), "Overloaded")
 
 
 class FakeCursor:
@@ -47,6 +47,7 @@ class EmployeeWorkloadTests(unittest.TestCase):
         columns.side_effect = lambda _cur, table: {
             "task": {
                 "task_id",
+                "project_id",
                 "status",
                 "estimated_hours",
                 "duration_days",
@@ -54,6 +55,7 @@ class EmployeeWorkloadTests(unittest.TestCase):
                 "deadline",
             },
             "employee_task": {"task_id", "employee_id"},
+            "project": {"project_id", "start_date", "status", "closed_at"},
         }[table]
         cursor = FakeCursor([(1, "Analysis", 16, 4, 50, None)])
 
@@ -62,12 +64,16 @@ class EmployeeWorkloadTests(unittest.TestCase):
         self.assertEqual(result["required_daily_hours"], 4.0)
         self.assertEqual(result["tasks"][0]["remaining_hours"], 8.0)
         self.assertEqual(result["tasks"][0]["working_days_left"], 2)
+        query = cursor.executed[-1][0]
+        self.assertIn("JOIN project p ON p.project_id = t.project_id", query)
+        self.assertIn("p.start_date IS NOT NULL", query)
 
     @patch("app.task_utils.get_table_columns")
     def test_calculates_remaining_daily_hours_with_duration_fallback(self, columns):
         columns.side_effect = lambda _cur, table: {
             "task": {
                 "task_id",
+                "project_id",
                 "status",
                 "estimated_hours",
                 "duration_days",
@@ -75,6 +81,7 @@ class EmployeeWorkloadTests(unittest.TestCase):
                 "deadline",
             },
             "employee_task": {"task_id", "employee_id"},
+            "project": {"project_id", "start_date", "status", "closed_at"},
         }[table]
         cursor = FakeCursor(
             [

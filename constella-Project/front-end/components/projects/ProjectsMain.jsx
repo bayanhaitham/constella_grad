@@ -1,7 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronRight, FileUp, Plus, RotateCcw, Trash2, Users } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronRight,
+  Download,
+  FileText,
+  FileUp,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -35,6 +47,281 @@ const formatDateLabel = (value) => {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return value;
   return parsed.toISOString().split("T")[0];
+};
+
+const formatReportValue = (value, fallback = "N/A") => {
+  if (value === null || value === undefined || value === "") return fallback;
+  return value;
+};
+
+const formatPercent = (value) => {
+  const parsed = Number.parseFloat(value);
+  if (!Number.isFinite(parsed)) return "0%";
+  const normalized = parsed <= 1 ? parsed * 100 : parsed;
+  return `${Math.round(normalized)}%`;
+};
+
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+
+const slugifyFilePart = (value) =>
+  String(value || "project-report")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "project-report";
+
+const buildReportDownloadHtml = (report) => {
+  const overview = report?.project_overview || {};
+  const metrics = report?.metrics || {};
+  const timeline = report?.timeline || {};
+  const taskBreakdown = report?.task_breakdown || {};
+  const skills = report?.skill_match_analysis || {};
+  const workload = report?.workload_distribution || {};
+  const workStyle = report?.work_style_analysis || {};
+  const alerts = report?.alerts_summary || {};
+  const team = Array.isArray(report?.team_contribution) ? report.team_contribution : [];
+  const recommendations = Array.isArray(report?.learning_recommendations)
+    ? report.learning_recommendations
+    : [];
+  const lessons = Array.isArray(report?.lessons_learned) ? report.lessons_learned : [];
+  const takeaways = Array.isArray(report?.stakeholder_takeaways)
+    ? report.stakeholder_takeaways
+    : [];
+  const projectName = overview.project_name || "Project report";
+  const workStyleProfiles = Array.isArray(workStyle.profiles) ? workStyle.profiles : [];
+
+  const metricCard = (label, value) => `
+    <div class="metric">
+      <span>${escapeHtml(label)}</span>
+      <strong>${escapeHtml(value)}</strong>
+    </div>
+  `;
+  const definitionRow = (label, value) => `
+    <tr>
+      <th>${escapeHtml(label)}</th>
+      <td>${escapeHtml(value)}</td>
+    </tr>
+  `;
+  const listItems = (items, emptyText = "No data available.") =>
+    items.length
+      ? items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+      : `<li>${escapeHtml(emptyText)}</li>`;
+
+  const teamRows = team.length
+    ? team
+        .map(
+          (member) => `
+            <tr>
+              <td>${escapeHtml(member.employee_name || member.employee_id)}</td>
+              <td>${escapeHtml(formatReportValue(member.assigned_tasks, 0))}</td>
+              <td>${escapeHtml(formatReportValue(member.completed_tasks, 0))}</td>
+              <td>${escapeHtml(formatReportValue(member.late_tasks, 0))}</td>
+              <td>${escapeHtml(formatPercent(member.average_skill_match))}</td>
+            </tr>
+          `
+        )
+        .join("")
+    : `<tr><td colspan="5">No team contribution data.</td></tr>`;
+
+  const recommendationItems = recommendations.length
+    ? recommendations
+        .map(
+          (item) => `
+            <li>
+              <strong>${escapeHtml(item.focus_skill || "Recommendation")}</strong>
+              <span>${escapeHtml(item.employee_name || "Team")}</span>
+              <p>${escapeHtml(item.recommended_action || item.reason || "")}</p>
+            </li>
+          `
+        )
+        .join("")
+    : "<li>No recommendations available.</li>";
+
+  const weakestTasks = Array.isArray(skills.weakest_matched_tasks)
+    ? skills.weakest_matched_tasks
+    : [];
+  const weakestSkillRows = weakestTasks.length
+    ? weakestTasks
+        .map(
+          (task) => `
+            <tr>
+              <td>${escapeHtml(task.task_name)}</td>
+              <td>${escapeHtml(formatPercent(task.average_skill_match))}</td>
+            </tr>
+          `
+        )
+        .join("")
+    : `<tr><td colspan="2">No saved skill match data.</td></tr>`;
+
+  const workloadRows = Array.isArray(workload.estimated_hours_per_employee)
+    ? workload.estimated_hours_per_employee
+        .map(
+          (member) => `
+            <tr>
+              <td>${escapeHtml(member.employee_name)}</td>
+              <td>${escapeHtml(formatReportValue(member.estimated_hours, 0))}h</td>
+            </tr>
+          `
+        )
+        .join("")
+    : "";
+  const workStyleRows = workStyleProfiles.length
+    ? workStyleProfiles
+        .map((profile) => {
+          const topDimensions = Array.isArray(profile.top_dimensions)
+            ? profile.top_dimensions
+                .map((item) => `${item.dimension}: ${item.label || `${item.score}%`}`)
+                .join(", ")
+            : "";
+          return `
+            <tr>
+              <td>${escapeHtml(profile.employee_name || profile.employee_id)}</td>
+              <td>${escapeHtml(profile.work_style_name || profile.work_style_type || "Profiled")}</td>
+              <td>${escapeHtml(profile.summary || topDimensions || "No assessment summary available")}</td>
+            </tr>
+          `;
+        })
+        .join("")
+    : `<tr><td colspan="3">No work-style assessment data available.</td></tr>`;
+
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(projectName)} Report</title>
+  <style>
+    body { margin: 0; padding: 40px; font-family: Arial, sans-serif; color: #172033; background: #f5f7fb; }
+    main { max-width: 980px; margin: 0 auto; background: #fff; border: 1px solid #dde3ef; border-radius: 16px; padding: 32px; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { font-size: 30px; margin-bottom: 8px; }
+    h2 { font-size: 18px; margin: 28px 0 12px; padding-bottom: 8px; border-bottom: 1px solid #e5e9f2; }
+    .muted { color: #667085; }
+    .summary { padding: 18px; border-radius: 12px; background: #f7f3ff; border: 1px solid #e7d7ff; line-height: 1.6; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 20px 0; }
+    .metric { padding: 14px; border-radius: 12px; border: 1px solid #e5e9f2; background: #fafbff; }
+    .metric span { display: block; font-size: 12px; color: #667085; margin-bottom: 6px; }
+    .metric strong { font-size: 20px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e5e9f2; vertical-align: top; }
+    th { color: #475467; background: #f8fafc; font-weight: 700; }
+    ul { padding-left: 20px; line-height: 1.6; }
+    .recommendations li { margin-bottom: 12px; }
+    .recommendations span { display: block; color: #667085; font-size: 13px; margin: 3px 0; }
+    .compatibility-panel { padding: 18px; border-radius: 12px; background: #f0f9ff; border: 1px solid #bae6fd; margin-bottom: 14px; }
+    .compatibility-panel strong { display: block; font-size: 28px; margin-bottom: 6px; color: #0f172a; }
+    .compatibility-panel p { margin: 0 0 8px; line-height: 1.55; }
+    .lessons { padding-left: 0; list-style-position: inside; text-align: center; }
+    @media print { body { background: #fff; padding: 0; } main { border: 0; border-radius: 0; } }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="muted">Project Report</p>
+    <h1>${escapeHtml(projectName)}</h1>
+    <p class="muted">Generated ${escapeHtml(formatDateLabel(report?.generated_at))} | ${escapeHtml(report?.ai_model || "No AI model recorded")} | ${escapeHtml(report?.ai_status || "unknown")}</p>
+
+    <section class="summary">${escapeHtml(report?.ai_summary || "No summary available.")}</section>
+
+    <h2>Stakeholder Takeaways</h2>
+    <ul>${listItems(takeaways, "No stakeholder takeaways available.")}</ul>
+
+    <section class="metrics">
+      ${metricCard("Completion", formatPercent(metrics.completion_rate))}
+      ${metricCard("Tasks", `${formatReportValue(metrics.completed_tasks, 0)}/${formatReportValue(metrics.total_tasks, 0)}`)}
+      ${metricCard("Late", formatReportValue(metrics.late_tasks, 0))}
+      ${metricCard("Skill match", formatPercent(metrics.average_skill_match))}
+      ${metricCard("Load balance", formatPercent(metrics.load_balance_score))}
+      ${metricCard("Team compatibility", formatPercent(metrics.team_compatibility))}
+    </section>
+
+    <h2>Project Overview</h2>
+    <table>
+      ${definitionRow("Manager", overview.manager_name || overview.manager_id || "N/A")}
+      ${definitionRow("Status", overview.status || "N/A")}
+      ${definitionRow("Start date", formatDateLabel(overview.start_date))}
+      ${definitionRow("Deadline", formatDateLabel(overview.deadline))}
+      ${definitionRow("Completed at", formatDateLabel(overview.completed_at))}
+      ${definitionRow("Budget", formatReportValue(overview.budget))}
+    </table>
+
+    <h2>Timeline</h2>
+    <table>
+      ${definitionRow("Planned start", formatDateLabel(timeline.planned_start))}
+      ${definitionRow("Planned end", formatDateLabel(timeline.planned_end))}
+      ${definitionRow("Actual end", formatDateLabel(timeline.actual_end))}
+      ${definitionRow("Delay", `${formatReportValue(timeline.delay_days, 0)} days`)}
+      ${definitionRow("On-time tasks", formatReportValue(timeline.on_time_tasks, 0))}
+    </table>
+
+    <h2>Task Breakdown</h2>
+    <table>
+      ${definitionRow("Total tasks", formatReportValue(taskBreakdown.total_tasks, 0))}
+      ${definitionRow("Completed tasks", formatReportValue(taskBreakdown.completed_tasks, 0))}
+      ${definitionRow("Blocked tasks", formatReportValue(taskBreakdown.blocked_tasks, 0))}
+      ${definitionRow("Review tasks", formatReportValue(taskBreakdown.review_tasks, 0))}
+      ${definitionRow("Average progress", formatPercent(taskBreakdown.average_progress))}
+    </table>
+
+    <h2>Team Contribution</h2>
+    <table>
+      <thead><tr><th>Member</th><th>Tasks</th><th>Done</th><th>Late</th><th>Match</th></tr></thead>
+      <tbody>${teamRows}</tbody>
+    </table>
+
+    <h2>Skill Match</h2>
+    <table>
+      <thead><tr><th>Weakest matched task</th><th>Match</th></tr></thead>
+      <tbody>${weakestSkillRows}</tbody>
+    </table>
+
+    <h2>Workload</h2>
+    <p class="muted">${escapeHtml(workload.load_balance_explanation || "No load balance explanation available.")}</p>
+    <table>
+      <thead><tr><th>Member</th><th>Estimated hours</th></tr></thead>
+      <tbody>${workloadRows || `<tr><td colspan="2">No workload data.</td></tr>`}</tbody>
+    </table>
+
+    <h2>Work-Style Compatibility</h2>
+    <div class="compatibility-panel">
+      <strong>${escapeHtml(formatPercent(workStyle.team_compatibility_score))} team compatibility</strong>
+      <p>${escapeHtml(workStyle.business_summary || "No work-style compatibility summary available.")}</p>
+      <p class="muted">${escapeHtml(workStyle.management_note || "No PM action note available.")}</p>
+    </div>
+    <p class="muted">${escapeHtml(workStyle.method || "Work-style assessment data was not available for this report.")}</p>
+    <table>
+      ${definitionRow("Team-building signal", workStyle.team_builder_signal_label || "N/A")}
+      ${definitionRow("Assessment coverage", formatPercent(workStyle.assessment_coverage))}
+      ${definitionRow("PM interpretation", workStyle.interpretation || "N/A")}
+      ${definitionRow("How to read this", workStyle.explanation || "N/A")}
+    </table>
+    <table>
+      <thead><tr><th>Member</th><th>Work-style profile</th><th>Assessment output</th></tr></thead>
+      <tbody>${workStyleRows}</tbody>
+    </table>
+
+    <h2>Alerts</h2>
+    <table>
+      ${definitionRow("Total alerts", formatReportValue(alerts.total_alerts, 0))}
+      ${definitionRow("Unresolved alerts", formatReportValue(alerts.unresolved_alerts, 0))}
+      ${definitionRow("Deadline risk alerts", formatReportValue(alerts.deadline_risk_alerts, 0))}
+      ${definitionRow("Blocked task alerts", formatReportValue(alerts.blocked_task_alerts, 0))}
+    </table>
+
+    <h2>Recommendations</h2>
+    <ul class="recommendations">${recommendationItems}</ul>
+
+    <h2>Lessons Learned</h2>
+    <ul class="lessons">${listItems(lessons, "No lessons available.")}</ul>
+  </main>
+</body>
+</html>`;
 };
 
 const HOURS_PER_DAY = Number.parseInt(
@@ -184,6 +471,11 @@ export default function ProjectsMain() {
   const [isDeletingProject, setIsDeletingProject] = useState(false);
   const [reopeningProjectId, setReopeningProjectId] = useState(null);
   const [showCompletedProjects, setShowCompletedProjects] = useState(true);
+  const [activeReportProjectId, setActiveReportProjectId] = useState(null);
+  const [projectReport, setProjectReport] = useState(null);
+  const [isReportLoading, setIsReportLoading] = useState(false);
+  const [isReportGenerating, setIsReportGenerating] = useState(false);
+  const [reportError, setReportError] = useState("");
 
   const progressDots = useMemo(() => Array.from({ length: 10 }), []);
   const loadingIntervalRef = useRef(null);
@@ -299,6 +591,7 @@ export default function ProjectsMain() {
   );
   const closeProject = projects.find((project) => project.id === closeProjectId);
   const deleteProject = projects.find((project) => project.id === deleteProjectId);
+  const reportProject = projects.find((project) => project.id === activeReportProjectId);
   const activeProjects = projects.filter((project) => !project.isFinished);
   const completedProjects = projects.filter((project) => project.isFinished);
   const queryProjectId = searchParams?.get("projectId") || "";
@@ -347,6 +640,96 @@ export default function ProjectsMain() {
     } catch (err) {
       setActionError(err?.message || "Unable to load team details.");
     }
+  };
+
+  const fetchLatestReport = async (target) => {
+    const data = await apiClient(`/projects/${target.dbId}/report`, {
+      method: "GET",
+    });
+    return data?.report || null;
+  };
+
+  const generateProjectReport = async (target) => {
+    const data = await apiClient(`/projects/${target.dbId}/report`, {
+      method: "POST",
+    });
+    return data?.report || null;
+  };
+
+  const handleOpenReport = async (projectId) => {
+    const target = projects.find((project) => project.id === projectId);
+    if (!target?.dbId) {
+      setActionError("Save the project before generating a report.");
+      return;
+    }
+
+    setActiveReportProjectId(projectId);
+    setProjectReport(null);
+    setReportError("");
+    setIsReportLoading(true);
+    try {
+      const report = await fetchLatestReport(target);
+      setProjectReport(report);
+    } catch (err) {
+      if (!isManager) {
+        setReportError(err?.message || "Unable to load report.");
+        return;
+      }
+      try {
+        setIsReportGenerating(true);
+        const report = await generateProjectReport(target);
+        setProjectReport(report);
+      } catch (generateError) {
+        setReportError(generateError?.message || "Unable to generate report.");
+      } finally {
+        setIsReportGenerating(false);
+      }
+    } finally {
+      setIsReportLoading(false);
+    }
+  };
+
+  const handleRegenerateReport = async () => {
+    if (!isManager || !reportProject?.dbId) {
+      blockManagerAction();
+      return;
+    }
+    setReportError("");
+    setIsReportGenerating(true);
+    try {
+      const report = await generateProjectReport(reportProject);
+      setProjectReport(report);
+    } catch (err) {
+      setReportError(err?.message || "Unable to regenerate report.");
+    } finally {
+      setIsReportGenerating(false);
+    }
+  };
+
+  const handleDownloadReport = () => {
+    if (!projectReport) return;
+    const projectName =
+      projectReport?.project_overview?.project_name || reportProject?.name || "project-report";
+    const generatedDate = formatDateLabel(projectReport.generated_at);
+    const filename = `${slugifyFilePart(projectName)}-${generatedDate}-report.html`;
+    const html = buildReportDownloadHtml(projectReport);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const closeReportModal = () => {
+    setActiveReportProjectId(null);
+    setProjectReport(null);
+    setReportError("");
+    setIsReportLoading(false);
+    setIsReportGenerating(false);
   };
 
   useEffect(() => {
@@ -612,6 +995,11 @@ export default function ProjectsMain() {
       setCloseProjectId(null);
       setCloseSummary("");
       setShowCompletedProjects(true);
+      if (data?.report) {
+        setActiveReportProjectId(closeProject.id);
+        setProjectReport(data.report);
+        setReportError("");
+      }
     } catch (err) {
       setActionError(err?.message || "Unable to close project.");
     } finally {
@@ -671,6 +1059,30 @@ export default function ProjectsMain() {
       setIsDeletingProject(false);
     }
   };
+
+  const reportMetrics = projectReport?.metrics || {};
+  const reportOverview = projectReport?.project_overview || {};
+  const reportTimeline = projectReport?.timeline || {};
+  const reportTasks = projectReport?.task_breakdown || {};
+  const reportSkills = projectReport?.skill_match_analysis || {};
+  const reportWorkload = projectReport?.workload_distribution || {};
+  const reportWorkStyle = projectReport?.work_style_analysis || {};
+  const reportAlerts = projectReport?.alerts_summary || {};
+  const reportTeam = Array.isArray(projectReport?.team_contribution)
+    ? projectReport.team_contribution
+    : [];
+  const reportRecommendations = Array.isArray(projectReport?.learning_recommendations)
+    ? projectReport.learning_recommendations
+    : [];
+  const reportLessons = Array.isArray(projectReport?.lessons_learned)
+    ? projectReport.lessons_learned
+    : [];
+  const reportTakeaways = Array.isArray(projectReport?.stakeholder_takeaways)
+    ? projectReport.stakeholder_takeaways
+    : [];
+  const reportWorkStyleProfiles = Array.isArray(reportWorkStyle.profiles)
+    ? reportWorkStyle.profiles
+    : [];
 
   return (
     <>
@@ -971,6 +1383,16 @@ export default function ProjectsMain() {
                       <span>100%</span>
                     </div>
                     <div className="ws-project-actions">
+                      {isManager ? (
+                        <button
+                          type="button"
+                          className="ws-btn ws-btn-ghost ws-project-action-btn"
+                          onClick={() => handleOpenReport(project.id)}
+                        >
+                          <FileText size={16} />
+                          Report
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="ws-btn ws-btn-ghost ws-project-action-btn"
@@ -1118,6 +1540,332 @@ export default function ProjectsMain() {
                 {isDeletingProject ? "Deleting..." : "Delete permanently"}
               </button>
             </div>
+          </section>
+        </div>
+      ) : null}
+      {activeReportProjectId ? (
+        <div className="ws-modal-backdrop is-open" role="presentation">
+          <section
+            className="ws-report-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="project-report-title"
+          >
+            <header className="ws-report-header">
+              <div>
+                <p className="ws-kicker">Project Report</p>
+                <h2 id="project-report-title">
+                  {reportOverview.project_name || reportProject?.name || "Project report"}
+                </h2>
+                <p>
+                  {projectReport?.generated_at
+                    ? `Generated ${formatDateLabel(projectReport.generated_at)}`
+                    : "Generating report"}
+                </p>
+              </div>
+              <div className="ws-report-header-actions">
+                {projectReport?.ai_model ? (
+                  <span className={`ws-report-ai-pill is-${projectReport.ai_status || "generated"}`}>
+                    {projectReport.ai_status === "fallback" ? "Fallback" : "AI"}
+                    <span>{projectReport.ai_model}</span>
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  className="ws-btn ws-btn-ghost"
+                  onClick={handleDownloadReport}
+                  disabled={!projectReport || isReportGenerating || isReportLoading}
+                >
+                  <Download size={16} />
+                  Download
+                </button>
+                {isManager ? (
+                  <button
+                    type="button"
+                    className="ws-btn ws-btn-ghost"
+                    onClick={handleRegenerateReport}
+                    disabled={isReportGenerating || isReportLoading}
+                  >
+                    <RefreshCw size={16} />
+                    {isReportGenerating ? "Generating..." : "Regenerate"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ws-report-close"
+                  onClick={closeReportModal}
+                  aria-label="Close report"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </header>
+
+            {isReportLoading || isReportGenerating ? (
+              <div className="ws-report-loading" role="status" aria-live="polite">
+                <RefreshCw size={18} />
+                <span>{isReportGenerating ? "Generating report..." : "Loading report..."}</span>
+              </div>
+            ) : null}
+            {reportError ? <p className="ws-error">{reportError}</p> : null}
+
+            {projectReport ? (
+              <div className="ws-report-body">
+                <section className="ws-report-summary">
+                  <p>{projectReport.ai_summary || "No summary available."}</p>
+                </section>
+
+                {reportTakeaways.length ? (
+                  <section className="ws-report-section">
+                    <h3>Stakeholder Takeaways</h3>
+                    <ul className="ws-report-takeaways">
+                      {reportTakeaways.map((item, index) => (
+                        <li key={`takeaway-${index}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
+
+                <section className="ws-report-metrics" aria-label="Report metrics">
+                  <div>
+                    <span>Completion</span>
+                    <strong>{formatPercent(reportMetrics.completion_rate)}</strong>
+                  </div>
+                  <div>
+                    <span>Tasks</span>
+                    <strong>
+                      {formatReportValue(reportMetrics.completed_tasks, 0)}/
+                      {formatReportValue(reportMetrics.total_tasks, 0)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Late</span>
+                    <strong>{formatReportValue(reportMetrics.late_tasks, 0)}</strong>
+                  </div>
+                  <div>
+                    <span>Skill match</span>
+                    <strong>{formatPercent(reportMetrics.average_skill_match)}</strong>
+                  </div>
+                  <div>
+                    <span>Load balance</span>
+                    <strong>{formatPercent(reportMetrics.load_balance_score)}</strong>
+                  </div>
+                  <div>
+                    <span>Compatibility</span>
+                    <strong>{formatPercent(reportMetrics.team_compatibility)}</strong>
+                  </div>
+                </section>
+
+                <div className="ws-report-grid">
+                  <section className="ws-report-section">
+                    <h3>Timeline</h3>
+                    <dl className="ws-report-definition-grid">
+                      <div>
+                        <dt>Planned start</dt>
+                        <dd>{formatDateLabel(reportTimeline.planned_start)}</dd>
+                      </div>
+                      <div>
+                        <dt>Planned end</dt>
+                        <dd>{formatDateLabel(reportTimeline.planned_end)}</dd>
+                      </div>
+                      <div>
+                        <dt>Actual end</dt>
+                        <dd>{formatDateLabel(reportTimeline.actual_end)}</dd>
+                      </div>
+                      <div>
+                        <dt>Delay</dt>
+                        <dd>{formatReportValue(reportTimeline.delay_days, 0)} days</dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  <section className="ws-report-section">
+                    <h3>Task Breakdown</h3>
+                    <dl className="ws-report-definition-grid">
+                      <div>
+                        <dt>Blocked</dt>
+                        <dd>{formatReportValue(reportTasks.blocked_tasks, 0)}</dd>
+                      </div>
+                      <div>
+                        <dt>Review</dt>
+                        <dd>{formatReportValue(reportTasks.review_tasks, 0)}</dd>
+                      </div>
+                      <div>
+                        <dt>Average progress</dt>
+                        <dd>{formatPercent(reportTasks.average_progress)}</dd>
+                      </div>
+                      <div>
+                        <dt>On time</dt>
+                        <dd>{formatReportValue(reportTimeline.on_time_tasks, 0)}</dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  <section className="ws-report-section">
+                    <h3>Skill Match</h3>
+                    <div className="ws-report-list">
+                      {(reportSkills.weakest_matched_tasks || []).slice(0, 4).map((task) => (
+                        <div key={`weak-${task.task_id}`} className="ws-report-list-row">
+                          <span>{task.task_name}</span>
+                          <strong>{formatPercent(task.average_skill_match)}</strong>
+                        </div>
+                      ))}
+                      {!(reportSkills.weakest_matched_tasks || []).length ? (
+                        <p className="ws-report-muted">No saved skill match data.</p>
+                      ) : null}
+                    </div>
+                  </section>
+
+                  <section className="ws-report-section">
+                    <h3>Alerts</h3>
+                    <dl className="ws-report-definition-grid">
+                      <div>
+                        <dt>Total</dt>
+                        <dd>{formatReportValue(reportAlerts.total_alerts, 0)}</dd>
+                      </div>
+                      <div>
+                        <dt>Unresolved</dt>
+                        <dd>{formatReportValue(reportAlerts.unresolved_alerts, 0)}</dd>
+                      </div>
+                      <div>
+                        <dt>Deadline risk</dt>
+                        <dd>{formatReportValue(reportAlerts.deadline_risk_alerts, 0)}</dd>
+                      </div>
+                      <div>
+                        <dt>Blocked</dt>
+                        <dd>{formatReportValue(reportAlerts.blocked_task_alerts, 0)}</dd>
+                      </div>
+                    </dl>
+                  </section>
+                </div>
+
+                <section className="ws-report-section">
+                  <h3>Team Contribution</h3>
+                  <div className="ws-report-table">
+                    <div className="ws-report-table-head">
+                      <span>Member</span>
+                      <span>Tasks</span>
+                      <span>Done</span>
+                      <span>Late</span>
+                      <span>Match</span>
+                    </div>
+                    {reportTeam.slice(0, 8).map((member) => (
+                      <div key={member.employee_id} className="ws-report-table-row">
+                        <span>{member.employee_name || member.employee_id}</span>
+                        <span>{formatReportValue(member.assigned_tasks, 0)}</span>
+                        <span>{formatReportValue(member.completed_tasks, 0)}</span>
+                        <span>{formatReportValue(member.late_tasks, 0)}</span>
+                        <span>{formatPercent(member.average_skill_match)}</span>
+                      </div>
+                    ))}
+                    {!reportTeam.length ? (
+                      <p className="ws-report-muted">No team contribution data.</p>
+                    ) : null}
+                  </div>
+                </section>
+
+                <div className="ws-report-grid">
+                  <section className="ws-report-section">
+                    <h3>Workload</h3>
+                    {reportWorkload.load_balance_explanation ? (
+                      <p className="ws-report-muted">{reportWorkload.load_balance_explanation}</p>
+                    ) : null}
+                    <div className="ws-report-list">
+                      {(reportWorkload.estimated_hours_per_employee || []).slice(0, 6).map((member) => (
+                        <div key={`hours-${member.employee_id}`} className="ws-report-list-row">
+                          <span>{member.employee_name}</span>
+                          <strong>{formatReportValue(member.estimated_hours, 0)}h</strong>
+                        </div>
+                      ))}
+                      {!(reportWorkload.estimated_hours_per_employee || []).length ? (
+                        <p className="ws-report-muted">No workload data.</p>
+                      ) : null}
+                    </div>
+                  </section>
+
+                  <section className="ws-report-section">
+                    <h3>Work-Style Compatibility</h3>
+                    <div className="ws-report-compatibility-card">
+                      <span>{reportWorkStyle.interpretation || "Work-style signal"}</span>
+                      <strong>{formatPercent(reportWorkStyle.team_compatibility_score)}</strong>
+                      <p>
+                        {reportWorkStyle.business_summary ||
+                          "No work-style compatibility summary is available."}
+                      </p>
+                    </div>
+                    <dl className="ws-report-definition-grid">
+                      <div>
+                        <dt>Team-building signal</dt>
+                        <dd>{reportWorkStyle.team_builder_signal_label || "N/A"}</dd>
+                      </div>
+                      <div>
+                        <dt>Assessment coverage</dt>
+                        <dd>{formatPercent(reportWorkStyle.assessment_coverage)}</dd>
+                      </div>
+                    </dl>
+                    <p className="ws-report-muted">
+                      {reportWorkStyle.management_note ||
+                        reportWorkStyle.explanation ||
+                        "No work-style assessment data available."}
+                    </p>
+                    <div className="ws-report-list">
+                      {reportWorkStyleProfiles.slice(0, 5).map((profile) => (
+                        <div
+                          key={`work-style-${profile.employee_id}`}
+                          className="ws-report-list-row ws-report-profile-row"
+                        >
+                          <span>
+                            <strong>{profile.employee_name || profile.employee_id}</strong>
+                            <small>
+                              {profile.summary ||
+                                (profile.assessment_highlights || []).join(", ") ||
+                                "Assessment completed"}
+                            </small>
+                          </span>
+                          <strong>{profile.work_style_name || profile.work_style_type || "Profiled"}</strong>
+                        </div>
+                      ))}
+                      {!reportWorkStyleProfiles.length ? (
+                        <p className="ws-report-muted">No completed work-style assessments were available.</p>
+                      ) : null}
+                    </div>
+                  </section>
+
+                  <section className="ws-report-section">
+                    <h3>Recommendations</h3>
+                    <div className="ws-report-recommendations">
+                      {reportRecommendations.slice(0, 5).map((item, index) => (
+                        <article key={`${item.focus_skill || "rec"}-${index}`}>
+                          <strong>{item.focus_skill || "Recommendation"}</strong>
+                          <span>{item.employee_name || "Team"}</span>
+                          <p>{item.recommended_action || item.reason}</p>
+                        </article>
+                      ))}
+                      {!reportRecommendations.length ? (
+                        <p className="ws-report-muted">No recommendations available.</p>
+                      ) : null}
+                    </div>
+                  </section>
+                </div>
+
+                <section className="ws-report-section">
+                  <h3>Lessons Learned</h3>
+                  <ul className="ws-report-lessons">
+                    {reportLessons.map((lesson, index) => (
+                      <li key={`${lesson}-${index}`}>{lesson}</li>
+                    ))}
+                    {!reportLessons.length ? (
+                      <li>No lessons available.</li>
+                    ) : null}
+                  </ul>
+                </section>
+              </div>
+            ) : !isReportLoading && !isReportGenerating ? (
+              <div className="ws-report-empty">
+                <FileText size={22} />
+                <span>No report available.</span>
+              </div>
+            ) : null}
           </section>
         </div>
       ) : null}

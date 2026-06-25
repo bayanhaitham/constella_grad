@@ -33,6 +33,7 @@ from app.task_utils import (
     workload_status,
 )
 from app.recommendation_service import rank_candidates
+from app.skill_matching import upsert_task_skill_vectors
 
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -561,6 +562,44 @@ def _load_dependencies(cur, task_ids: List[int]) -> Dict[int, List[Dict[str, Any
     return result
 
 
+def _load_incomplete_dependencies(cur, task_id: int) -> List[Dict[str, Any]]:
+    dep_columns = get_table_columns(cur, "task_dependency")
+    if not {"task_id", "depends_on_task_id"}.issubset(dep_columns):
+        return []
+
+    task_columns = get_table_columns(cur, "task")
+    if "task_id" not in task_columns or "status" not in task_columns:
+        return []
+
+    task_name_col = _get_task_name_column(task_columns)
+    name_expr = f"dt.{task_name_col}" if task_name_col else "dt.task_id::text"
+    cur.execute(
+        f"""
+        SELECT td.depends_on_task_id, {name_expr} AS dependency_name, dt.status
+        FROM task_dependency td
+        JOIN task dt ON dt.task_id = td.depends_on_task_id
+        WHERE td.task_id = %s
+          AND COALESCE(LOWER(REPLACE(dt.status::text, '_', ' ')), '') NOT IN
+              ('completed', 'complete', 'done', 'closed')
+        ORDER BY dependency_name
+        """,
+        (task_id,),
+    )
+    return [
+        {
+            "task_id": int(dep_id),
+            "task_name": dep_name or f"Task {dep_id}",
+            "status": _normalize_task_status(dep_status),
+        }
+        for dep_id, dep_name, dep_status in cur.fetchall()
+    ]
+
+
+def _status_requires_completed_dependencies(status_value: Any) -> bool:
+    status_key = _status_key(status_value)
+    return status_key in {"in progress", "review"} or status_key in COMPLETED_STATUSES
+
+
 def _employee_skills(cur, employee_ids: List[str]) -> Dict[str, List[str]]:
     result = {str(employee_id): [] for employee_id in employee_ids}
     if not employee_ids:
@@ -867,6 +906,10 @@ def create_task(payload: TaskCreateRequest, user=Depends(get_current_user)):
                 f"You were assigned to {project_name}: {payload.title.strip()}",
             )
         conn.commit()
+        try:
+            upsert_task_skill_vectors(task_id, payload.skills)
+        except Exception as exc:
+            print(f"Task skill vector upsert failed for task {task_id}: {exc}")
         refresh_dw_safely(conn)
         schedule_deadline_alert_agent(project_id=payload.project_id)
         return {"task": _task_detail(cur, task_id)}
@@ -935,6 +978,24 @@ def update_task(task_id: int, payload: TaskUpdateRequest, user=Depends(get_curre
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Delayed status is controlled by the project manager.",
                     )
+                if _status_requires_completed_dependencies(next_status):
+                    incomplete_dependencies = _load_incomplete_dependencies(cur, task_id)
+                    if incomplete_dependencies:
+                        dependency_names = ", ".join(
+                            item["task_name"] for item in incomplete_dependencies[:3]
+                        )
+                        raise HTTPException(
+                            status_code=409,
+                            detail={
+                                "code": "TASK_DEPENDENCIES_INCOMPLETE",
+                                "message": (
+                                    "This task cannot move forward until its dependency "
+                                    f"{'is' if len(incomplete_dependencies) == 1 else 'tasks are'} "
+                                    f"completed: {dependency_names}."
+                                ),
+                                "dependencies": incomplete_dependencies,
+                            },
+                        )
                 if _status_key(next_status) in COMPLETED_STATUSES:
                     next_status = "Review"
             update_data["status"] = next_status
@@ -1019,6 +1080,11 @@ def update_task(task_id: int, payload: TaskUpdateRequest, user=Depends(get_curre
             else {"changed": False}
         )
         conn.commit()
+        if manager and payload.skills is not None:
+            try:
+                upsert_task_skill_vectors(task_id, payload.skills)
+            except Exception as exc:
+                print(f"Task skill vector upsert failed for task {task_id}: {exc}")
         if payload.status is not None or payload.assignee_ids is not None:
             refresh_dw_safely(conn)
         if completion_state.get("status") not in {"completed", "closed"}:

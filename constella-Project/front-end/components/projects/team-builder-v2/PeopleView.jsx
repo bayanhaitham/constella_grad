@@ -4,6 +4,7 @@ export default function PeopleView({
   members,
   assignmentsByMember,
   scoreToPercent,
+  showPrivateMetrics = true,
   onOpenPerson,
 }) {
   const getWorkload = (member) => {
@@ -38,13 +39,21 @@ export default function PeopleView({
 
   return (
     <div className="tb2-members-table">
-      <div className="tb2-members-head">
+      <div
+        className={`tb2-members-head${
+          !showPrivateMetrics ? " tb2-members-head--team-only" : ""
+        }`}
+      >
         <span className="tb2-col-member">Member</span>
         <span className="tb2-col-role">Role</span>
         <span className="tb2-col-tasks">Tasks</span>
-        <span className="tb2-col-match">Average Skill Match</span>
-        <span className="tb2-col-workload">Workload</span>
-        <span className="tb2-col-status">Status</span>
+        {showPrivateMetrics ? (
+          <>
+            <span className="tb2-col-match">Average Skill Match</span>
+            <span className="tb2-col-workload">Workload</span>
+            <span className="tb2-col-status">Status</span>
+          </>
+        ) : null}
       </div>
       <div className="tb2-members-body">
         {members.map((member) => {
@@ -58,7 +67,9 @@ export default function PeopleView({
             <button
               key={member.id}
               type="button"
-              className="tb2-members-row"
+              className={`tb2-members-row${
+                !showPrivateMetrics ? " tb2-members-row--team-only" : ""
+              }`}
               onClick={() => onOpenPerson(member.id)}
             >
               <span className="tb2-member-cell tb2-col-member">
@@ -76,23 +87,27 @@ export default function PeopleView({
                 {getRoleLabel(member)}
               </span>
               <span className="tb2-member-count tb2-col-tasks">{count}</span>
-              <span className="tb2-member-match tb2-col-match">
-                <span className="tb2-member-match-value">
-                  {averageMatch}%
-                </span>
-                <span className="tb2-member-match-label">Skill Match</span>
-              </span>
-              <span
-                className={`tb2-pill tb2-pill--${workload.tone} tb2-col-workload`}
-                aria-label={`Workload ${workload.label}`}
-              >
-                {workload.label}
-              </span>
-              <span
-                className={`tb2-pill tb2-pill--${status.tone} tb2-col-status`}
-              >
-                {status.label}
-              </span>
+              {showPrivateMetrics ? (
+                <>
+                  <span className="tb2-member-match tb2-col-match">
+                    <span className="tb2-member-match-value">
+                      {averageMatch}%
+                    </span>
+                    <span className="tb2-member-match-label">Skill Match</span>
+                  </span>
+                  <span
+                    className={`tb2-pill tb2-pill--${workload.tone} tb2-col-workload`}
+                    aria-label={`Workload ${workload.label}`}
+                  >
+                    {workload.label}
+                  </span>
+                  <span
+                    className={`tb2-pill tb2-pill--${status.tone} tb2-col-status`}
+                  >
+                    {status.label}
+                  </span>
+                </>
+              ) : null}
             </button>
           );
         })}

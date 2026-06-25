@@ -860,6 +860,7 @@ export default function TeamBuilderModal({
                 data={draft}
                 analysisTasks={analysisTasks}
                 readOnly={readOnly}
+                showPrivateMetrics={!readOnly}
                 onAssignmentUpdate={handleAssignmentUpdate}
                 onUnassignAssignment={handleUnassignAssignment}
               />

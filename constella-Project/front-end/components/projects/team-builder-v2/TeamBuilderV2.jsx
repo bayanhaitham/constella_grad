@@ -153,6 +153,7 @@ export default function TeamBuilderV2({
   data,
   analysisTasks = [],
   readOnly = false,
+  showPrivateMetrics = true,
   onAssignmentUpdate,
   onUnassignAssignment,
 }) {
@@ -272,6 +273,7 @@ export default function TeamBuilderV2({
             members={members}
             assignmentsByMember={assignmentsByMember}
             scoreToPercent={scoreToPercent}
+            showPrivateMetrics={showPrivateMetrics}
             onOpenPerson={handleOpenPerson}
           />
         )}
@@ -281,6 +283,7 @@ export default function TeamBuilderV2({
             members={members}
             membersById={membersById}
             readOnly={readOnly}
+            showPrivateMetrics={showPrivateMetrics}
             scoreToPercent={scoreToPercent}
             getProgressTone={getProgressTone}
             formatDayRange={formatDayRange}
@@ -310,6 +313,7 @@ export default function TeamBuilderV2({
         assignmentsByMember={assignmentsByMember}
         members={members}
         readOnly={readOnly}
+        showPrivateMetrics={showPrivateMetrics}
         scoreToPercent={scoreToPercent}
         getInitials={getInitials}
         formatDayRange={formatDayRange}

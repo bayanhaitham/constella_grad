@@ -57,6 +57,10 @@ const NOTIFICATION_TYPE_LABELS = {
   project_completed: "Project Completed",
 };
 
+function isResolutionNotification(item) {
+  return item?.type === "alert_resolved";
+}
+
 const ALERT_ACTION_CONFIG = {
   task_due_soon: {
     mainLabel: "View Task Timeline",
@@ -186,7 +190,8 @@ function buildInboxItems(notifications, alerts) {
       id: `notification-${item.id}`,
       source: "notification",
       createdAt: item.created_at,
-      isPending: !item.is_read,
+      isPending: !item.is_read && !isResolutionNotification(item),
+      isResolution: isResolutionNotification(item),
       pillTone: "notification",
       typeLabel:
         NOTIFICATION_TYPE_LABELS[item.type] ||
@@ -659,7 +664,9 @@ function NotificationsContent() {
       });
       const updated = data?.alert;
       setAlerts((prev) =>
-        prev.map((item) => (item.alert_id === alertId && updated ? updated : item))
+        prev.map((item) =>
+          String(item.alert_id) === String(alertId) && updated ? updated : item
+        )
       );
       setSelectedAlert(null);
       setResolutionNote("");
@@ -672,7 +679,9 @@ function NotificationsContent() {
       const msg = err?.message || "Failed to resolve alert.";
       if (msg.includes("NOT_FOUND") || msg.includes("404") || msg.includes("not found")) {
         // Alert no longer exists — remove from local list and close panel
-        setAlerts((prev) => prev.filter((item) => item.alert_id !== alertId));
+        setAlerts((prev) =>
+          prev.filter((item) => String(item.alert_id) !== String(alertId))
+        );
         setSelectedAlert(null);
         setResolutionNote("");
         setModalMessage("");
@@ -857,9 +866,20 @@ function NotificationsContent() {
                                 <span>{item.raw.resolution_note}</span>
                               </div>
                             ) : null}
+                            {item.source === "alert" && !item.isPending ? (
+                              <p className="c-notification-context">
+                                Resolved
+                                {item.raw?.resolved_by_name
+                                  ? ` by ${item.raw.resolved_by_name}`
+                                  : ""}
+                                {item.raw?.resolved_at
+                                  ? ` · ${formatNotificationDate(item.raw.resolved_at)}`
+                                  : ""}
+                              </p>
+                            ) : null}
                           </div>
                           <div className="c-notification-actions">
-                            {item.source === "notification" && item.isPending ? (
+                            {item.source === "notification" && item.isPending && !item.isResolution ? (
                               <button
                                 type="button"
                                 className="ws-btn ghost c-notification-action"
@@ -883,7 +903,7 @@ function NotificationsContent() {
                             ) : null}
                             <span
                               className={`c-notification-state${
-                                item.isPending ? " is-pending" : ""
+                                item.isPending && !item.isResolution ? " is-pending" : ""
                               }${item.source === "alert" ? " is-alert" : ""}`}
                             >
                               {!item.isPending
@@ -892,6 +912,8 @@ function NotificationsContent() {
                                     ? "Info"
                                     : "Resolved"
                                   : "Seen"
+                                : item.isResolution
+                                  ? "Resolved"
                                 : item.source === "alert"
                                   ? "Active"
                                   : "New"}

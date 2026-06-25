@@ -221,6 +221,35 @@ const SKILL_CATEGORIES = [
   },
 ];
 
+const SKILL_CATEGORY_KEYS = SKILL_CATEGORIES.map((category) => category.key);
+
+function createEmptySkillGroups() {
+  return SKILL_CATEGORY_KEYS.reduce((groups, key) => {
+    groups[key] = [];
+    return groups;
+  }, {});
+}
+
+function createEmptySkillInputs() {
+  return SKILL_CATEGORY_KEYS.reduce((inputs, key) => {
+    inputs[key] = "";
+    return inputs;
+  }, {});
+}
+
+function buildSkillGroupsFromSummary(summary = {}) {
+  return SKILL_CATEGORY_KEYS.reduce((groups, key) => {
+    groups[key] = uniqueSkillsByName(summary?.[key] || []);
+    return groups;
+  }, {});
+}
+
+function flattenSkillGroups(groups) {
+  return uniqueSkillsByName(
+    SKILL_CATEGORY_KEYS.flatMap((key) => groups?.[key] || [])
+  );
+}
+
 function chunkQuestions(questions) {
   const pages = [];
   for (let index = 0; index < questions.length; index += QUESTIONS_PER_PAGE) {
@@ -271,25 +300,9 @@ export default function SignupForm({
   const [cvLoading, setCvLoading] = useState(false);
   const [saveLoading, setSaveLoading] = useState(false);
   const [skillsSaved, setSkillsSaved] = useState(false);
-  const [skills, setSkills] = useState([]);
-  const [manualGroups, setManualGroups] = useState({
-    core_hard_skills: [],
-    core_soft_skills: [],
-    core_tools_and_tech: [],
-    core_languages: [],
-  });
-  const [extractedGroups, setExtractedGroups] = useState({
-    core_hard_skills: [],
-    core_soft_skills: [],
-    core_tools_and_tech: [],
-    core_languages: [],
-  });
-  const [skillInputs, setSkillInputs] = useState({
-    core_hard_skills: "",
-    core_soft_skills: "",
-    core_tools_and_tech: "",
-    core_languages: "",
-  });
+  const [manualGroups, setManualGroups] = useState(() => createEmptySkillGroups());
+  const [extractedGroups, setExtractedGroups] = useState(() => createEmptySkillGroups());
+  const [skillInputs, setSkillInputs] = useState(() => createEmptySkillInputs());
   const [loading, setLoading] = useState(false);
   const [accountCreated, setAccountCreated] = useState(false);
   const [assessmentSaved, setAssessmentSaved] = useState(false);
@@ -304,6 +317,11 @@ export default function SignupForm({
   const [message, setMessage] = useState("");
   const [isError, setIsError] = useState(false);
   const otpInputsRef = useRef([]);
+  const cvExtractRequestIdRef = useRef(0);
+  const cvExtractAbortRef = useRef(null);
+  const saveSkillsRequestIdRef = useRef(0);
+  const skillProfileVersionRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   const questionPages = useMemo(() => chunkQuestions(WORK_STYLE_QUESTIONS), []);
   const currentQuestions = questionPages[questionPage] || [];
@@ -317,6 +335,36 @@ export default function SignupForm({
     (question) => responses[question.id]
   );
   const isLastQuestionPage = questionPage === questionPages.length - 1;
+  const skillsByCategory = useMemo(
+    () =>
+      SKILL_CATEGORY_KEYS.reduce((groups, key) => {
+        groups[key] = uniqueSkillsByName([
+          ...(extractedGroups[key] || []),
+          ...(manualGroups[key] || []),
+        ]);
+        return groups;
+      }, {}),
+    [extractedGroups, manualGroups]
+  );
+  const currentSkills = useMemo(
+    () => flattenSkillGroups(skillsByCategory),
+    [skillsByCategory]
+  );
+  const currentSkillNames = useMemo(
+    () => currentSkills.map(skillName).filter(Boolean),
+    [currentSkills]
+  );
+  const currentSkillCount = SKILL_CATEGORY_KEYS.reduce(
+    (total, key) => total + (skillsByCategory[key]?.length || 0),
+    0
+  );
+
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+      cvExtractAbortRef.current?.abort();
+    };
+  }, []);
 
   function setFeedback(nextMessage, nextIsError = false) {
     setMessage(nextMessage);
@@ -600,61 +648,82 @@ export default function SignupForm({
     }
   }
 
-  function mergeSkills(nextSkills) {
-    const normalized = nextSkills.map(skillName).filter(Boolean);
-    if (!normalized.length) return;
-    setSkills((current) => Array.from(new Set([...current, ...normalized])));
+  function getCategorySkills(category) {
+    return skillsByCategory[category] || [];
   }
 
-  function getCategorySkills(category) {
-    return uniqueSkillsByName([
-      ...(extractedGroups[category] || []),
-      ...(manualGroups[category] || []),
-    ]);
+  function resetCurrentSkillProfile() {
+    skillProfileVersionRef.current += 1;
+    setExtractedGroups(createEmptySkillGroups());
+    setManualGroups(createEmptySkillGroups());
+    setSkillInputs(createEmptySkillInputs());
+    setSkillsSaved(false);
+  }
+
+  function clearCurrentCvUpload() {
+    cvExtractAbortRef.current?.abort();
+    cvExtractAbortRef.current = null;
+    cvExtractRequestIdRef.current += 1;
+    setCvFile(null);
+    setCvLoading(false);
+    setSaveLoading(false);
+    setFeedback("");
+    resetCurrentSkillProfile();
   }
 
   function addManualSkill(category) {
     const value = (skillInputs[category] || "").trim();
     if (!value) return;
+    skillProfileVersionRef.current += 1;
     setSkillsSaved(false);
     setManualGroups((current) => ({
       ...current,
       [category]: uniqueSkillsByName([...(current[category] || []), value]),
     }));
-    setSkills((current) => Array.from(new Set([...current, value])));
     setSkillInputs((current) => ({ ...current, [category]: "" }));
   }
 
   function removeSkill(skill) {
     const name = skillName(skill);
     if (!name) return;
+    skillProfileVersionRef.current += 1;
     setSkillsSaved(false);
-    setSkills((current) => current.filter((item) => skillName(item) !== name));
-    setExtractedGroups((current) => ({
-      core_hard_skills: current.core_hard_skills.filter((item) => skillName(item) !== name),
-      core_soft_skills: current.core_soft_skills.filter((item) => skillName(item) !== name),
-      core_tools_and_tech: current.core_tools_and_tech.filter((item) => skillName(item) !== name),
-      core_languages: current.core_languages.filter((item) => skillName(item) !== name),
-    }));
-    setManualGroups((current) => ({
-      core_hard_skills: current.core_hard_skills.filter((item) => skillName(item) !== name),
-      core_soft_skills: current.core_soft_skills.filter((item) => skillName(item) !== name),
-      core_tools_and_tech: current.core_tools_and_tech.filter((item) => skillName(item) !== name),
-      core_languages: current.core_languages.filter((item) => skillName(item) !== name),
-    }));
+    setExtractedGroups((current) =>
+      SKILL_CATEGORY_KEYS.reduce((groups, key) => {
+        groups[key] = (current[key] || []).filter((item) => skillName(item) !== name);
+        return groups;
+      }, {})
+    );
+    setManualGroups((current) =>
+      SKILL_CATEGORY_KEYS.reduce((groups, key) => {
+        groups[key] = (current[key] || []).filter((item) => skillName(item) !== name);
+        return groups;
+      }, {})
+    );
   }
 
   async function extractCvSkills(file) {
     if (!file) return;
+
+    cvExtractAbortRef.current?.abort();
+    const requestId = cvExtractRequestIdRef.current + 1;
+    cvExtractRequestIdRef.current = requestId;
+    const controller = new AbortController();
+    cvExtractAbortRef.current = controller;
+
+    setCvFile(file);
+    setCvLoading(false);
+    setSaveLoading(false);
+    setFeedback("");
+    resetCurrentSkillProfile();
+
     if (!/\.(pdf|docx?|txt)$/i.test(file.name)) {
+      cvExtractAbortRef.current = null;
       setFeedback("Upload a PDF, DOC, DOCX, or TXT file.", true);
       return;
     }
 
-    setCvFile(file);
     setCvLoading(true);
-    setSkillsSaved(false);
-    setFeedback("");
 
     try {
       const formData = new FormData();
@@ -662,26 +731,38 @@ export default function SignupForm({
       const data = await apiClient("/cv/extract", {
         method: "POST",
         body: formData,
+        signal: controller.signal,
       });
+      if (
+        !isMountedRef.current ||
+        cvExtractRequestIdRef.current !== requestId ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       const summary = data?.summary || {};
-      const nextGroups = {
-        core_hard_skills: uniqueSkillsByName(summary.core_hard_skills || []),
-        core_soft_skills: uniqueSkillsByName(summary.core_soft_skills || []),
-        core_tools_and_tech: uniqueSkillsByName(summary.core_tools_and_tech || []),
-        core_languages: uniqueSkillsByName(summary.core_languages || []),
-      };
+      const nextGroups = buildSkillGroupsFromSummary(summary);
+      skillProfileVersionRef.current += 1;
       setExtractedGroups(nextGroups);
-      mergeSkills([
-        ...nextGroups.core_hard_skills,
-        ...nextGroups.core_soft_skills,
-        ...nextGroups.core_tools_and_tech,
-        ...nextGroups.core_languages,
-      ]);
       setFeedback("Skills extracted. Review and save them before entering Constella.");
     } catch (error) {
+      if (
+        !isMountedRef.current ||
+        cvExtractRequestIdRef.current !== requestId ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setFeedback(error?.message || "Failed to extract skills from your CV.", true);
     } finally {
-      setCvLoading(false);
+      if (
+        isMountedRef.current &&
+        cvExtractRequestIdRef.current === requestId &&
+        cvExtractAbortRef.current === controller
+      ) {
+        setCvLoading(false);
+        cvExtractAbortRef.current = null;
+      }
     }
   }
 
@@ -697,37 +778,53 @@ export default function SignupForm({
   }
 
   async function saveSkills({ quiet = false } = {}) {
-    if (!skills.length) {
+    if (!currentSkillCount) {
       setFeedback("Extract or add at least one skill before continuing.", true);
       return false;
     }
 
     setSaveLoading(true);
     if (!quiet) setFeedback("");
+    const saveRequestId = saveSkillsRequestIdRef.current + 1;
+    saveSkillsRequestIdRef.current = saveRequestId;
+    const profileVersion = skillProfileVersionRef.current;
 
     try {
-      const skillsByCategory = {
-        core_hard_skills: getCategorySkills("core_hard_skills"),
-        core_soft_skills: getCategorySkills("core_soft_skills"),
-        core_tools_and_tech: getCategorySkills("core_tools_and_tech"),
-        core_languages: getCategorySkills("core_languages"),
-      };
-
       const data = await apiClient("/cv/save-skills", {
         method: "POST",
         body: JSON.stringify({
-          skills,
+          skills: currentSkillNames,
           skills_by_category: skillsByCategory,
         }),
       });
+      if (
+        !isMountedRef.current ||
+        saveSkillsRequestIdRef.current !== saveRequestId ||
+        skillProfileVersionRef.current !== profileVersion
+      ) {
+        return false;
+      }
       setSkillsSaved(true);
       if (!quiet) setFeedback(`Saved ${data?.saved_skills ?? 0} new skills.`);
       return true;
     } catch (error) {
+      if (
+        !isMountedRef.current ||
+        saveSkillsRequestIdRef.current !== saveRequestId ||
+        skillProfileVersionRef.current !== profileVersion
+      ) {
+        return false;
+      }
       setFeedback(error?.message || "Failed to save skills.", true);
       return false;
     } finally {
-      setSaveLoading(false);
+      if (
+        isMountedRef.current &&
+        saveSkillsRequestIdRef.current === saveRequestId &&
+        skillProfileVersionRef.current === profileVersion
+      ) {
+        setSaveLoading(false);
+      }
     }
   }
 
@@ -929,7 +1026,7 @@ export default function SignupForm({
               <span className="ws-kicker">Skill Extractor</span>
               <h2>Upload your CV so Constella can personalize staffing and learning.</h2>
             </div>
-            <strong>{skills.length}</strong>
+            <strong>{currentSkillCount}</strong>
           </div>
 
           <div
@@ -974,10 +1071,7 @@ export default function SignupForm({
                   <button
                     type="button"
                     className="upload-remove"
-                    onClick={() => {
-                      setCvFile(null);
-                      setSkillsSaved(false);
-                    }}
+                    onClick={clearCurrentCvUpload}
                     aria-label="Remove file"
                   >
                     x
@@ -998,7 +1092,7 @@ export default function SignupForm({
                 <h3>Confirm what we found</h3>
               </div>
               <div className={`signup-save-state${skillsSaved ? " is-saved" : ""}`}>
-                {skillsSaved ? "Saved" : `${skills.length} skills`}
+                {skillsSaved ? "Saved" : `${currentSkillCount} skills`}
               </div>
             </div>
 
@@ -1081,7 +1175,7 @@ export default function SignupForm({
               type="button"
               className="signup-save-secondary"
               onClick={() => saveSkills()}
-              disabled={cvLoading || saveLoading || skills.length === 0}
+              disabled={cvLoading || saveLoading || currentSkillCount === 0}
             >
               {saveLoading ? "Saving..." : skillsSaved ? "Skills saved" : "Save skills"}
             </button>
@@ -1095,7 +1189,7 @@ export default function SignupForm({
               type="button"
               className="btn-primary"
               onClick={finishSkillsStep}
-              disabled={cvLoading || saveLoading || skills.length === 0}
+              disabled={cvLoading || saveLoading || currentSkillCount === 0}
             >
               Open Constella
             </button>

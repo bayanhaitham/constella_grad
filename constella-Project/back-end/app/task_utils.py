@@ -170,7 +170,7 @@ def workload_status(total_daily_workload: float) -> str:
     """Classify the daily effort required to meet all active task deadlines."""
     if total_daily_workload < 4.0:
         return "Available"
-    if total_daily_workload <= 7.5:
+    if total_daily_workload <= 8.0:
         return "Busy"
     return "Overloaded"
 
@@ -204,6 +204,7 @@ def calculate_employee_workload_details(
         }
 
     task_name_column = get_task_name_column(task_columns)
+    project_columns = get_table_columns(cur, "project")
     task_name_expr = f"t.{task_name_column}" if task_name_column else "NULL"
     estimated_expr = "t.estimated_hours" if "estimated_hours" in task_columns else "NULL"
     duration_expr = "t.duration_days" if "duration_days" in task_columns else "1"
@@ -215,6 +216,22 @@ def calculate_employee_workload_details(
         if "status" in task_columns
         else "1 = 1"
     )
+    project_join = ""
+    project_filter = "1 = 1"
+    if "project_id" in task_columns and "project_id" in project_columns:
+        project_join = "JOIN project p ON p.project_id = t.project_id"
+        project_filters = []
+        if "start_date" in project_columns:
+            project_filters.append("p.start_date IS NOT NULL")
+        if "status" in project_columns:
+            project_filters.append(
+                "COALESCE(LOWER(p.status::text), '') NOT IN "
+                "('completed', 'complete', 'done', 'closed')"
+            )
+        if "closed_at" in project_columns:
+            project_filters.append("p.closed_at IS NULL")
+        if project_filters:
+            project_filter = " AND ".join(project_filters)
     cur.execute(
         f"""
         SELECT t.task_id,
@@ -225,8 +242,10 @@ def calculate_employee_workload_details(
                {deadline_expr} AS deadline
         FROM employee_task et
         JOIN task t ON t.task_id = et.task_id
+        {project_join}
         WHERE et.{employee_link}::text = %s
           AND {active_filter}
+          AND {project_filter}
         """,
         (str(employee_id),),
     )

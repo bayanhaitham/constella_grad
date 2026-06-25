@@ -131,6 +131,84 @@ class CvExtractorGuardrailTests(unittest.TestCase):
         self.assertIn("Docker", names)
         self.assertIn("Microservices", names)
 
+    def test_semantic_mapper_infers_web_stack_capabilities(self):
+        cv_text = (
+            "Built responsive web applications using Angular, HTML, CSS, TypeScript, "
+            "ASP.NET Core Web API, C#, SQL Server, and Entity Framework. "
+            "Created tables and relationships between tables."
+        )
+
+        reflected = _reflect_and_validate_skills({"skills": []}, cv_text)
+        by_name = {item["name"]: item for item in reflected["skills"]}
+
+        self.assertIn("Frontend Development", by_name)
+        self.assertIn("Backend Development", by_name)
+        self.assertIn("Full-Stack Development", by_name)
+        self.assertIn("Web Development", by_name)
+        self.assertIn(".NET Development", by_name)
+        self.assertIn("Database Management", by_name)
+        self.assertIn("Database Design", by_name)
+        self.assertEqual(by_name["TypeScript"]["category"], "tool_tech")
+        self.assertEqual(by_name["SQL Server"]["category"], "tool_tech")
+
+    def test_semantic_mapper_uses_strict_tool_boundaries(self):
+        cv_text = "Built a React dashboard with JavaScript and C++ modules."
+
+        reflected = _reflect_and_validate_skills({"skills": []}, cv_text)
+        tool_names = {
+            item["name"]
+            for item in reflected["skills"]
+            if item["category"] == "tool_tech"
+        }
+
+        self.assertIn("JavaScript", tool_names)
+        self.assertIn("C++", tool_names)
+        self.assertNotIn("Java", tool_names)
+        self.assertNotIn("C", tool_names)
+
+    def test_semantic_mapper_infers_ai_capabilities(self):
+        cv_text = (
+            "Trained CNN models with PyTorch and Keras for image classification "
+            "using transfer learning with VGG."
+        )
+
+        reflected = _reflect_and_validate_skills({"skills": []}, cv_text)
+        names = {item["name"] for item in reflected["skills"]}
+
+        self.assertIn("Machine Learning", names)
+        self.assertIn("Deep Learning", names)
+        self.assertIn("Computer Vision", names)
+        self.assertIn("PyTorch", names)
+        self.assertIn("Keras", names)
+
+    def test_cleaner_removes_vague_and_weak_soft_skills(self):
+        cv_text = "Self motivated fast learner. Built dashboards with Power BI and SQL."
+        payload = {
+            "skills": [
+                {
+                    "name": "Programming",
+                    "category": "hard_skill",
+                    "years_experience": 0,
+                    "skill_level": "Unknown",
+                    "evidence": "Programming",
+                },
+                {
+                    "name": "Fast Learner",
+                    "category": "soft_skill",
+                    "years_experience": 0,
+                    "skill_level": "Unknown",
+                    "evidence": "fast learner",
+                },
+            ]
+        }
+
+        reflected = _reflect_and_validate_skills(payload, cv_text)
+        names = {item["name"] for item in reflected["skills"]}
+
+        self.assertNotIn("Programming", names)
+        self.assertNotIn("Fast Learner", names)
+        self.assertIn("Business Intelligence", names)
+
 
 if __name__ == "__main__":
     unittest.main()

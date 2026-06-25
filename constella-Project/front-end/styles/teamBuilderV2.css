@@ -457,6 +457,11 @@ body.tb2-modal-open {
   transition: background 0.2s ease, border-color 0.2s ease;
 }
 
+.tb2-members-head--team-only,
+.tb2-members-row--team-only {
+  grid-template-columns: minmax(220px, 2.2fr) minmax(120px, 1fr) 0.6fr;
+}
+
 .tb2-members-row > span {
   min-width: 0;
 }
@@ -617,9 +622,17 @@ body.tb2-modal-open {
   .tb2-members-row {
     grid-template-columns: minmax(200px, 2fr) 0.6fr 1fr 0.9fr;
   }
+  .tb2-members-head--team-only,
+  .tb2-members-row--team-only {
+    grid-template-columns: minmax(200px, 2fr) minmax(120px, 1fr) 0.6fr;
+  }
   .tb2-col-role,
   .tb2-col-status {
     display: none;
+  }
+  .tb2-members-head--team-only .tb2-col-role,
+  .tb2-members-row--team-only .tb2-col-role {
+    display: inline-flex;
   }
 }
 
@@ -628,7 +641,15 @@ body.tb2-modal-open {
   .tb2-members-row {
     grid-template-columns: minmax(200px, 2fr) 0.6fr 1fr;
   }
+  .tb2-members-head--team-only,
+  .tb2-members-row--team-only {
+    grid-template-columns: minmax(200px, 2fr) 0.6fr;
+  }
   .tb2-col-workload {
+    display: none;
+  }
+  .tb2-members-head--team-only .tb2-col-role,
+  .tb2-members-row--team-only .tb2-col-role {
     display: none;
   }
 }
@@ -802,6 +823,11 @@ body.tb2-modal-open {
   color: var(--tb2-text);
   text-align: left;
   cursor: pointer;
+}
+
+.tb2-table-head--team-only,
+.tb2-table-row--team-only {
+  grid-template-columns: 2.2fr 1fr 1.2fr 0.9fr;
 }
 
 .tb2-table-row:hover {

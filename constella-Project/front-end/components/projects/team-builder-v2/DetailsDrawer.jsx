@@ -14,6 +14,7 @@ export default function DetailsDrawer({
   assignmentsByMember,
   members,
   readOnly = false,
+  showPrivateMetrics = true,
   scoreToPercent,
   getInitials,
   formatDayRange,
@@ -139,16 +140,20 @@ export default function DetailsDrawer({
 
       {mode === "task" && task && (
         <>
-          <div className="tb2-drawer-score">
-            <span className="tb2-score-label">Match</span>
-            <span className="tb2-score-value">{scorePercent}%</span>
-          </div>
-          <div className="tb2-progress">
-            <span
-              className="tb2-progress-fill"
-              style={{ width: `${scorePercent}%` }}
-            />
-          </div>
+          {showPrivateMetrics ? (
+            <>
+              <div className="tb2-drawer-score">
+                <span className="tb2-score-label">Match</span>
+                <span className="tb2-score-value">{scorePercent}%</span>
+              </div>
+              <div className="tb2-progress">
+                <span
+                  className="tb2-progress-fill"
+                  style={{ width: `${scorePercent}%` }}
+                />
+              </div>
+            </>
+          ) : null}
 
           <div className="tb2-drawer-section">
             <p className="tb2-section-label">Members</p>
@@ -207,38 +212,42 @@ export default function DetailsDrawer({
             )}
           </div>
 
-          <div className="tb2-drawer-section">
-            <p className="tb2-section-label">Matched skills</p>
-            {task.matchedSkills?.length ? (
-              <div className="tb2-chip-row">
-                {task.matchedSkills.map((skill, skillIndex) => (
-                  <span key={`match-${task.name}-${getSkillName(skill)}-${skillIndex}`} className="tb2-chip">
-                    {getSkillName(skill)}
-                  </span>
-                ))}
+          {showPrivateMetrics ? (
+            <>
+              <div className="tb2-drawer-section">
+                <p className="tb2-section-label">Matched skills</p>
+                {task.matchedSkills?.length ? (
+                  <div className="tb2-chip-row">
+                    {task.matchedSkills.map((skill, skillIndex) => (
+                      <span key={`match-${task.name}-${getSkillName(skill)}-${skillIndex}`} className="tb2-chip">
+                        {getSkillName(skill)}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="tb2-muted">None</span>
+                )}
               </div>
-            ) : (
-              <span className="tb2-muted">None</span>
-            )}
-          </div>
 
-          <div className="tb2-drawer-section">
-            <p className="tb2-section-label">Missing skills</p>
-            {task.missingSkills?.length ? (
-              <div className="tb2-chip-row">
-                {task.missingSkills.map((skill, skillIndex) => (
-                  <span
-                    key={`missing-${task.name}-${getSkillName(skill)}-${skillIndex}`}
-                    className="tb2-chip tb2-chip-missing"
-                  >
-                    {getSkillName(skill)}
-                  </span>
-                ))}
+              <div className="tb2-drawer-section">
+                <p className="tb2-section-label">Missing skills</p>
+                {task.missingSkills?.length ? (
+                  <div className="tb2-chip-row">
+                    {task.missingSkills.map((skill, skillIndex) => (
+                      <span
+                        key={`missing-${task.name}-${getSkillName(skill)}-${skillIndex}`}
+                        className="tb2-chip tb2-chip-missing"
+                      >
+                        {getSkillName(skill)}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="tb2-muted">None</span>
+                )}
               </div>
-            ) : (
-              <span className="tb2-muted">None</span>
-            )}
-          </div>
+            </>
+          ) : null}
 
           {!readOnly ? (
             <MembersPopover
@@ -272,14 +281,18 @@ export default function DetailsDrawer({
                 <span className="tb2-summary-label">Total tasks</span>
                 <span className="tb2-summary-value">{memberTaskCount}</span>
               </div>
-              <div>
-                <span className="tb2-summary-label">Average Skill Match</span>
-                <span className="tb2-summary-value">{memberAverage}%</span>
-              </div>
-              <div>
-                <span className="tb2-summary-label">Workload</span>
-                <span className="tb2-summary-value">{workloadLabel}</span>
-              </div>
+              {showPrivateMetrics ? (
+                <>
+                  <div>
+                    <span className="tb2-summary-label">Average Skill Match</span>
+                    <span className="tb2-summary-value">{memberAverage}%</span>
+                  </div>
+                  <div>
+                    <span className="tb2-summary-label">Workload</span>
+                    <span className="tb2-summary-value">{workloadLabel}</span>
+                  </div>
+                </>
+              ) : null}
             </div>
           </div>
 
@@ -299,16 +312,18 @@ export default function DetailsDrawer({
                           {formatDayRange(item.start_day, item.end_day)}
                         </p>
                       </div>
-                      <div className="tb2-drawer-task-meta">
-                        <span className="tb2-task-match">
-                          Skill Match {percent}%
-                        </span>
-                        <span
-                          className={`tb2-match-badge tb2-match-${badge.tone}`}
-                        >
-                          {badge.label}
-                        </span>
-                      </div>
+                      {showPrivateMetrics ? (
+                        <div className="tb2-drawer-task-meta">
+                          <span className="tb2-task-match">
+                            Skill Match {percent}%
+                          </span>
+                          <span
+                            className={`tb2-match-badge tb2-match-${badge.tone}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                      ) : null}
                       {!readOnly ? (
                         <button
                           type="button"

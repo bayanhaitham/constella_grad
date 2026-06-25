@@ -1,10 +1,12 @@
 # app/db.py
 import os
+from pathlib import Path
 import psycopg2
 from psycopg2 import extensions, pool
 from dotenv import load_dotenv
 
-load_dotenv()  # loads DATABASE_URL from .env
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_DIR / ".env")  # loads DATABASE_URL regardless of launch cwd
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 DB_POOL_MINCONN = max(1, int(os.getenv("DB_POOL_MINCONN", "1")))

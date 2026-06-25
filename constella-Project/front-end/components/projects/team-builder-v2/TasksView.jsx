@@ -9,6 +9,7 @@ export default function TasksView({
   members,
   membersById,
   readOnly = false,
+  showPrivateMetrics = true,
   scoreToPercent,
   getProgressTone,
   formatDayRange,
@@ -64,13 +65,19 @@ export default function TasksView({
       </div>
 
       <div className="tb2-table">
-        <div className="tb2-table-head">
+        <div
+          className={`tb2-table-head${
+            !showPrivateMetrics ? " tb2-table-head--team-only" : ""
+          }`}
+        >
           <span>Task</span>
           <span>Range</span>
-          <span className="tb2-table-head-col">
-            <span>Match Score</span>
-            <span className="tb2-head-sub">Not progress</span>
-          </span>
+          {showPrivateMetrics ? (
+            <span className="tb2-table-head-col">
+              <span>Match Score</span>
+              <span className="tb2-head-sub">Not progress</span>
+            </span>
+          ) : null}
           <span>Members</span>
           <span>Status</span>
         </div>
@@ -99,7 +106,7 @@ export default function TasksView({
                 key={task.primaryAssignmentId}
                 className={`tb2-table-row tb-interactive ${
                   isUnassigned ? "is-unassigned" : ""
-                }`}
+                }${!showPrivateMetrics ? " tb2-table-row--team-only" : ""}`}
                 role="button"
                 tabIndex={0}
                 onClick={() => onOpenTask(task.name)}
@@ -127,17 +134,19 @@ export default function TasksView({
                 <span className="tb2-table-range">
                   {formatDayRange(task.start_day, task.end_day)}
                 </span>
-                <span className="tb2-table-match">
-                  <span className="tb2-table-match-text">
-                    Match Score {scorePercent}%
+                {showPrivateMetrics ? (
+                  <span className="tb2-table-match">
+                    <span className="tb2-table-match-text">
+                      Match Score {scorePercent}%
+                    </span>
+                    <span className="tb2-table-bar">
+                      <span
+                        className={`tb2-progress-fill tb2-progress-${tone}`}
+                        style={{ width: `${scorePercent}%` }}
+                      />
+                    </span>
                   </span>
-                  <span className="tb2-table-bar">
-                    <span
-                      className={`tb2-progress-fill tb2-progress-${tone}`}
-                      style={{ width: `${scorePercent}%` }}
-                    />
-                  </span>
-                </span>
+                ) : null}
                 <span className="tb2-table-assigned">
                   {assignedCount ? (
                     <>

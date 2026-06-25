@@ -29,11 +29,20 @@ from app.permissions import (
 from app.alert_agent import advance_ready_tasks, run_deadline_alert_agent, schedule_deadline_alert_agent
 from app.auth_guard import get_current_user
 from app.learning_path_node import learning_path_node
-from app.project_analyzer_node import project_analyzer_node, ProjectAnalysisOutput
+from app.project_analyzer_node import (
+    ProjectAnalyzerRateLimitError,
+    ProjectAnalysisOutput,
+    project_analyzer_node,
+)
 from app.project_completion import (
     close_project as close_project_workflow,
     reopen_project as reopen_project_workflow,
     update_project_completion_state,
+)
+from app.project_report import (
+    build_project_report,
+    load_latest_project_report,
+    save_project_report,
 )
 from app.task_utils import (
     calculate_employee_workload,
@@ -43,6 +52,7 @@ from app.task_utils import (
     get_employee_link_column as _get_employee_link_column,
 )
 from app.team_builder_node import team_builder_node
+from app.skill_matching import upsert_task_skill_vectors
 
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -56,6 +66,7 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", SMTP_USERNAME)
 SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
 PROJECT_COMPLETED_STATUSES = {"completed", "complete", "done", "closed"}
+WORKLOAD_DAILY_HOUR_LIMIT = 8.0
 
 
 def _resolve_task_duration(task: Dict[str, Any]) -> int:
@@ -226,7 +237,7 @@ def _normalize_task_status(status_value: str) -> str:
 
 
 def _is_completed_task_status(status_value: str) -> bool:
-    return str(status_value or "").strip().lower() in {"completed", "complete", "done"}
+    return str(status_value or "").strip().lower() in {"completed", "complete", "done", "closed"}
 
 
 def _task_status_progress_hint(status_value: str) -> int:
@@ -242,6 +253,44 @@ def _task_status_progress_hint(status_value: str) -> int:
     if normalized in {"delayed", "delay"}:
         return 45
     return 10
+
+
+def _task_status_requires_completed_dependencies(status_value: Any) -> bool:
+    normalized = str(status_value or "").strip().replace("_", " ").lower()
+    return normalized in {"in progress", "review", "completed", "complete", "done", "closed"}
+
+
+def _load_incomplete_task_dependencies(cur, task_id: int) -> List[Dict[str, Any]]:
+    dependency_columns = _get_table_columns(cur, "task_dependency")
+    if not {"task_id", "depends_on_task_id"}.issubset(dependency_columns):
+        return []
+
+    task_columns = _get_table_columns(cur, "task")
+    if "task_id" not in task_columns or "status" not in task_columns:
+        return []
+
+    task_name_col = _get_task_name_column(task_columns)
+    name_expr = f"dt.{task_name_col}" if task_name_col else "dt.task_id::text"
+    cur.execute(
+        f"""
+        SELECT td.depends_on_task_id, {name_expr} AS dependency_name, dt.status
+        FROM task_dependency td
+        JOIN task dt ON dt.task_id = td.depends_on_task_id
+        WHERE td.task_id = %s
+          AND COALESCE(LOWER(REPLACE(dt.status::text, '_', ' ')), '') NOT IN
+              ('completed', 'complete', 'done', 'closed')
+        ORDER BY dependency_name
+        """,
+        (task_id,),
+    )
+    return [
+        {
+            "task_id": int(dep_id),
+            "task_name": dep_name or f"Task {dep_id}",
+            "status": _normalize_task_status(dep_status),
+        }
+        for dep_id, dep_name, dep_status in cur.fetchall()
+    ]
 
 
 def _normalize_task_progress(progress_value: Any, normalized_status: str) -> int:
@@ -557,6 +606,133 @@ def _get_project_team_assignment_counts(cur, project_id: int) -> Dict[str, int]:
     }
 
 
+def _project_start_capacity_conflicts(cur, project_id: int) -> List[Dict[str, Any]]:
+    task_columns = _get_table_columns(cur, "task")
+    employee_task_columns = _get_table_columns(cur, "employee_task")
+    employee_link = _get_employee_link_column(employee_task_columns)
+    if (
+        "task_id" not in task_columns
+        or "project_id" not in task_columns
+        or "task_id" not in employee_task_columns
+        or not employee_link
+    ):
+        return []
+
+    task_name_col = _get_task_name_column(task_columns)
+    task_name_expr = f"t.{task_name_col}" if task_name_col else "NULL"
+    estimated_expr = "t.estimated_hours" if "estimated_hours" in task_columns else "NULL"
+    duration_expr = "t.duration_days" if "duration_days" in task_columns else "NULL"
+    progress_expr = "t.progress_percent" if "progress_percent" in task_columns else "0"
+    start_expr = "t.start_days_from_kickoff" if "start_days_from_kickoff" in task_columns else "0"
+
+    employee_columns = _get_table_columns(cur, "employee")
+    employee_join = ""
+    employee_name_expr = "NULL"
+    employee_email_expr = "NULL"
+    if "employee_id" in employee_columns:
+        employee_join = f"LEFT JOIN employee e ON e.employee_id::text = et.{employee_link}::text"
+        employee_name_expr = "e.full_name" if "full_name" in employee_columns else "NULL"
+        employee_email_expr = "e.email" if "email" in employee_columns else "NULL"
+
+    cur.execute(
+        f"""
+        SELECT et.{employee_link}::text AS employee_id,
+               {employee_name_expr} AS employee_name,
+               {employee_email_expr} AS employee_email,
+               t.task_id,
+               {task_name_expr} AS task_name,
+               {estimated_expr} AS estimated_hours,
+               {duration_expr} AS duration_days,
+               {progress_expr} AS progress_percent,
+               {start_expr} AS start_offset
+        FROM employee_task et
+        JOIN task t ON t.task_id = et.task_id
+        {employee_join}
+        WHERE t.project_id = %s
+        ORDER BY et.{employee_link}::text, COALESCE({start_expr}, 0), t.task_id
+        """,
+        (project_id,),
+    )
+
+    planned_by_employee: Dict[str, Dict[str, Any]] = {}
+    for (
+        employee_id,
+        employee_name,
+        employee_email,
+        task_id,
+        task_name,
+        estimated_hours,
+        duration_days,
+        progress_percent,
+        start_offset,
+    ) in cur.fetchall():
+        employee_key = str(employee_id or "").strip()
+        if not employee_key:
+            continue
+        try:
+            duration = max(1, int(duration_days or 0))
+        except Exception:
+            duration = 1
+        try:
+            hours = float(estimated_hours) if estimated_hours is not None else float(duration * TASK_HOURS_PER_DAY)
+        except Exception:
+            hours = float(duration * TASK_HOURS_PER_DAY)
+        try:
+            progress = min(100.0, max(0.0, float(progress_percent or 0)))
+        except Exception:
+            progress = 0.0
+        try:
+            start_day = max(0, int(start_offset or 0))
+        except Exception:
+            start_day = 0
+
+        remaining_hours = max(0.0, hours) * (1.0 - progress / 100.0)
+        daily_hours = remaining_hours / duration if duration else remaining_hours
+        item = planned_by_employee.setdefault(
+            employee_key,
+            {
+                "employee_id": employee_key,
+                "employee_name": employee_name or employee_email or employee_key,
+                "employee_email": employee_email or "",
+                "daily_hours_by_day": {},
+                "tasks": [],
+            },
+        )
+        for day in range(start_day, start_day + duration):
+            item["daily_hours_by_day"][day] = item["daily_hours_by_day"].get(day, 0.0) + daily_hours
+        item["tasks"].append(
+            {
+                "task_id": int(task_id),
+                "task_name": task_name or f"Task {task_id}",
+                "daily_hours": round(daily_hours, 2),
+                "start_day": start_day,
+                "duration_days": duration,
+            }
+        )
+
+    conflicts = []
+    for employee_id, item in planned_by_employee.items():
+        active_workload = calculate_employee_workload(cur, employee_id)
+        current_daily_hours = float(active_workload.get("required_daily_hours") or 0.0)
+        planned_peak_hours = max(item["daily_hours_by_day"].values() or [0.0])
+        projected_daily_hours = current_daily_hours + planned_peak_hours
+        if projected_daily_hours <= WORKLOAD_DAILY_HOUR_LIMIT:
+            continue
+        conflicts.append(
+            {
+                "employee_id": employee_id,
+                "employee_name": item["employee_name"],
+                "employee_email": item["employee_email"],
+                "current_daily_hours": round(current_daily_hours, 2),
+                "planned_project_peak_hours": round(planned_peak_hours, 2),
+                "projected_daily_hours": round(projected_daily_hours, 2),
+                "limit_daily_hours": WORKLOAD_DAILY_HOUR_LIMIT,
+                "tasks": item["tasks"],
+            }
+        )
+    return sorted(conflicts, key=lambda item: (-item["projected_daily_hours"], item["employee_name"]))
+
+
 def _serialize_date(value):
     if value is None:
         return None
@@ -575,12 +751,13 @@ def _serialize_task_value(value):
 
 def _notification_row_to_dict(row: Any) -> Dict[str, Any]:
     notification_id, employee_id, notif_type, title, is_read, created_at = row
+    is_resolution_notice = str(notif_type or "") == "alert_resolved"
     return {
         "id": notification_id,
         "employee_id": str(employee_id),
         "type": notif_type,
         "title": title,
-        "is_read": bool(is_read),
+        "is_read": True if is_resolution_notice else bool(is_read),
         "created_at": _serialize_date(created_at),
     }
 
@@ -599,6 +776,7 @@ def _alert_row_to_dict(row: Any) -> Dict[str, Any]:
         resolved_at = row.get("resolved_at")
         resolved_by = row.get("resolved_by")
         resolution_note = row.get("resolution_note")
+        resolved_by_name = row.get("resolved_by_name")
         project_name = row.get("project_name")
         task_name = row.get("task_name")
         employee_name = row.get("employee_name")
@@ -622,6 +800,7 @@ def _alert_row_to_dict(row: Any) -> Dict[str, Any]:
         alert_status = "resolved" if is_resolved else "open"
         resolved_at = None
         resolved_by = None
+        resolved_by_name = None
         resolution_note = None
         project_name = None
         task_name = None
@@ -646,6 +825,7 @@ def _alert_row_to_dict(row: Any) -> Dict[str, Any]:
         "is_resolved": bool(is_resolved),
         "resolution_note": resolution_note or "",
         "resolved_by": str(resolved_by) if resolved_by is not None else None,
+        "resolved_by_name": resolved_by_name or "",
         "resolved_at": _serialize_date(resolved_at),
         "project_name": project_name or "",
         "task_name": task_name or "",
@@ -724,10 +904,19 @@ def _build_alert_query_parts(cur, alert_columns: set[str]) -> Dict[str, Any]:
         joins.append(f"LEFT JOIN project p ON p.project_id = {project_ref}")
 
     employee_columns = _get_table_columns(cur, "employee")
-    employee_join = "employee_id" in alert_columns and ("employee_id" in employee_columns or "id" in employee_columns)
+    employee_id_col = None
+    if "employee_id" in employee_columns:
+        employee_id_col = "employee_id"
+    elif "id" in employee_columns:
+        employee_id_col = "id"
+
+    employee_join = "employee_id" in alert_columns and employee_id_col is not None
     if employee_join:
-        emp_id_col = "employee_id" if "employee_id" in employee_columns else "id"
-        joins.append(f"LEFT JOIN employee e ON e.{emp_id_col}::text = a.employee_id::text")
+        joins.append(f"LEFT JOIN employee e ON e.{employee_id_col}::text = a.employee_id::text")
+
+    resolver_join = "resolved_by" in alert_columns and employee_id_col is not None
+    if resolver_join:
+        joins.append(f"LEFT JOIN employee resolver ON resolver.{employee_id_col}::text = a.resolved_by::text")
 
     select_exprs: List[str] = []
     for column in (
@@ -776,6 +965,13 @@ def _build_alert_query_parts(cur, alert_columns: set[str]) -> Dict[str, Any]:
     else:
         select_exprs.append("NULL::text AS employee_name")
 
+    if resolver_join and "full_name" in employee_columns:
+        select_exprs.append("resolver.full_name AS resolved_by_name")
+    elif resolver_join and "name" in employee_columns:
+        select_exprs.append("resolver.name AS resolved_by_name")
+    else:
+        select_exprs.append("NULL::text AS resolved_by_name")
+
     return {
         "select": ", ".join(select_exprs),
         "joins": "\n".join(joins),
@@ -785,6 +981,20 @@ def _build_alert_query_parts(cur, alert_columns: set[str]) -> Dict[str, Any]:
         "task_columns": task_columns,
         "project_columns": project_columns,
     }
+
+
+def _active_project_alert_condition(project_columns: set[str]) -> Optional[str]:
+    conditions = []
+    if "status" in project_columns:
+        conditions.append(
+            "COALESCE(LOWER(p.status::text), 'active') NOT IN "
+            "('completed', 'complete', 'done', 'closed', 'cancelled', 'canceled')"
+        )
+    if "closed_at" in project_columns:
+        conditions.append("p.closed_at IS NULL")
+    if not conditions:
+        return None
+    return " AND ".join(conditions)
 
 
 def _fetch_alert_row(
@@ -887,7 +1097,23 @@ def _send_learning_path_email(
         raise HTTPException(status_code=500, detail="Failed to send learning path email.") from exc
 
 
-def _insert_notification(cur, employee_id: str, notif_type: str, title: str) -> None:
+def _insert_notification(
+    cur,
+    employee_id: str,
+    notif_type: str,
+    title: str,
+    is_read: Optional[bool] = None,
+) -> None:
+    notification_columns = _get_table_columns(cur, "notifications")
+    if is_read is not None and "is_read" in notification_columns:
+        cur.execute(
+            """
+            INSERT INTO notifications (employee_id, type, title, is_read)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (employee_id, notif_type, title, is_read),
+        )
+        return
     cur.execute(
         """
         INSERT INTO notifications (employee_id, type, title)
@@ -901,6 +1127,72 @@ def _build_task_assignment_notification_title(project_name: str, task_name: str)
     safe_project = (project_name or "Project").strip() or "Project"
     safe_task = (task_name or "Task").strip() or "Task"
     return f"You were assigned to {safe_project}: {safe_task}"
+
+
+def _sql_like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _delete_project_inbox_items(
+    cur,
+    project_id: int,
+    project_name: str,
+    task_ids: List[int],
+    task_names: List[str],
+) -> Dict[str, int]:
+    deleted = {"notifications": 0}
+
+    notification_columns = _get_table_columns(cur, "notifications")
+    if not notification_columns:
+        return deleted
+
+    notification_conditions = []
+    notification_params: List[Any] = []
+    if "project_id" in notification_columns:
+        notification_conditions.append("project_id = %s")
+        notification_params.append(project_id)
+    if task_ids and "task_id" in notification_columns:
+        notification_conditions.append("task_id = ANY(%s)")
+        notification_params.append(task_ids)
+
+    if "title" in notification_columns:
+        safe_project = project_name.strip() if project_name else f"Project {project_id}"
+        escaped_project = _sql_like_escape(safe_project)
+        exact_titles = [
+            f"All tasks in {safe_project} are complete! You can now close this project.",
+            f"Project {safe_project} has been completed. Great work!",
+        ]
+        like_patterns = [
+            f"You were assigned to {escaped_project}: %",
+            f"You have been unassigned from {escaped_project}: %",
+            f"You have been unassigned from task: % in project {escaped_project}",
+            f"Alert resolved for task '%' in project '{escaped_project}'.%",
+        ]
+        notification_conditions.append("title = ANY(%s)")
+        notification_params.append(exact_titles)
+        notification_conditions.append(
+            " OR ".join(["title LIKE %s ESCAPE '\\\\'" for _ in like_patterns])
+        )
+        notification_params.extend(like_patterns)
+
+        clean_task_names = [name.strip() for name in task_names if str(name or "").strip()]
+        if clean_task_names:
+            auto_status_titles = [
+                f"Task status changed automatically to {status}: {task_name}"
+                for task_name in clean_task_names
+                for status in ("In Progress", "Delayed", "Review", "Completed")
+            ]
+            notification_conditions.append("title = ANY(%s)")
+            notification_params.append(auto_status_titles)
+
+    if notification_conditions:
+        cur.execute(
+            f"DELETE FROM notifications WHERE {' OR '.join(f'({condition})' for condition in notification_conditions)}",
+            notification_params,
+        )
+        deleted["notifications"] = max(cur.rowcount or 0, 0)
+
+    return deleted
 
 
 def _get_project_display_name(cur, project_id: int) -> str:
@@ -2325,8 +2617,29 @@ def delete_project_endpoint(project_id: int, user=Depends(get_current_user)):
     try:
         current_employee = fetch_current_employee(cur, user)
         ensure_project_management_access(cur, current_employee, project_id)
-        cur.execute("SELECT task_id FROM task WHERE project_id = %s", (project_id,))
-        task_ids = [row[0] for row in cur.fetchall() if row[0] is not None]
+        project_name = _get_project_display_name(cur, project_id)
+        task_columns = _get_table_columns(cur, "task")
+        task_name_col = _get_task_name_column(task_columns)
+        if task_name_col:
+            cur.execute(
+                f"SELECT task_id, {task_name_col} FROM task WHERE project_id = %s",
+                (project_id,),
+            )
+            task_rows = cur.fetchall()
+            task_ids = [row[0] for row in task_rows if row[0] is not None]
+            task_names = [str(row[1] or "").strip() for row in task_rows]
+        else:
+            cur.execute("SELECT task_id FROM task WHERE project_id = %s", (project_id,))
+            task_ids = [row[0] for row in cur.fetchall() if row[0] is not None]
+            task_names = []
+
+        inbox_deleted = _delete_project_inbox_items(
+            cur,
+            project_id=project_id,
+            project_name=project_name,
+            task_ids=task_ids,
+            task_names=task_names,
+        )
 
         # These compatibility tables do not consistently have foreign keys in
         # older Constella databases, so remove their task rows explicitly.
@@ -2353,7 +2666,7 @@ def delete_project_endpoint(project_id: int, user=Depends(get_current_user)):
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND"})
         conn.commit()
-        return {"deleted": True, "project_id": project_id}
+        return {"deleted": True, "project_id": project_id, "inbox_deleted": inbox_deleted}
     except HTTPException:
         conn.rollback()
         raise
@@ -2388,9 +2701,12 @@ def close_project_endpoint(
             if summary is not None:
                 summary = str(summary).strip() or None
         stats = close_project_workflow(cur, project_id, summary)
+        generated_by = current_employee.get("employee_id") or current_employee.get("id") or user.get("id")
+        report = build_project_report(cur, project_id, generated_by=generated_by)
+        report = save_project_report(cur, report)
         conn.commit()
         refresh_dw_safely(conn)
-        return {"project": stats, "stats": stats}
+        return {"project": stats, "stats": stats, "report": report}
     except HTTPException:
         conn.rollback()
         raise
@@ -2570,6 +2886,14 @@ def analyze_project(
             }
     except HTTPException:
         raise
+    except ProjectAnalyzerRateLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "PROJECT_ANALYZER_RATE_LIMITED",
+                "message": str(exc),
+            },
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"}) from exc
 
@@ -2592,6 +2916,7 @@ def save_project(payload: ProjectSaveRequest, user=Depends(get_current_user)):
     cur = conn.cursor()
 
     try:
+        task_vector_updates = []
         current_employee = fetch_current_employee(cur, user)
         ensure_project_management_access(cur, current_employee, payload.project_id)
         project_columns = _get_table_columns(cur, "project")
@@ -2957,10 +3282,12 @@ def save_project(payload: ProjectSaveRequest, user=Depends(get_current_user)):
                         task_id = name_to_task_id.get(task.name)
                         if not task_id:
                             continue
+                        vector_skill_names = []
                         for skill_name in task.skills or []:
                             if not isinstance(skill_name, str) or not skill_name.strip():
                                 continue
                             clean_name = skill_name.strip()
+                            vector_skill_names.append(clean_name)
                             cur.execute(
                                 "SELECT skill_id FROM skill WHERE skill_name = %s",
                                 (clean_name,),
@@ -2984,9 +3311,15 @@ def save_project(payload: ProjectSaveRequest, user=Depends(get_current_user)):
                                 f"INSERT INTO task_skill ({', '.join(link_columns)}) VALUES ({placeholders})",
                                 link_values,
                             )
+                        task_vector_updates.append((task_id, vector_skill_names))
 
         timeline_status_updates = advance_ready_tasks(cur, project_id=row[0])
         conn.commit()
+        for task_id, vector_skill_names in task_vector_updates:
+            try:
+                upsert_task_skill_vectors(task_id, vector_skill_names, project_id=project_id)
+            except Exception as exc:
+                print(f"Task skill vector upsert failed for task {task_id}: {exc}")
         if not payload.project_id:
             refresh_dw_safely(conn)
         schedule_deadline_alert_agent(project_id=row[0])
@@ -3032,6 +3365,20 @@ def start_project(payload: ProjectStartRequest, user=Depends(get_current_user)):
             raise HTTPException(
                 status_code=400,
                 detail="Build and save a team with every task assigned before starting the project.",
+            )
+        capacity_conflicts = _project_start_capacity_conflicts(cur, payload.project_id)
+        if capacity_conflicts:
+            names = ", ".join(conflict["employee_name"] for conflict in capacity_conflicts[:3])
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "WORKLOAD_CONFLICT",
+                    "message": (
+                        "Some assigned employees would be overloaded if this project starts: "
+                        f"{names}. Rebuild the team or reduce planned workload."
+                    ),
+                    "conflicts": capacity_conflicts,
+                },
             )
         duration_days = _calculate_project_duration_days(
             cur,
@@ -3120,6 +3467,28 @@ def update_task_status(
         if not project_row:
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND"})
         project_id = int(project_row[0])
+
+        if (
+            not is_project_manager(current_employee)
+            and _task_status_requires_completed_dependencies(next_status)
+        ):
+            incomplete_dependencies = _load_incomplete_task_dependencies(cur, task_id)
+            if incomplete_dependencies:
+                dependency_names = ", ".join(
+                    item["task_name"] for item in incomplete_dependencies[:3]
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "TASK_DEPENDENCIES_INCOMPLETE",
+                        "message": (
+                            "This task cannot move forward until its dependency "
+                            f"{'is' if len(incomplete_dependencies) == 1 else 'tasks are'} "
+                            f"completed: {dependency_names}."
+                        ),
+                        "dependencies": incomplete_dependencies,
+                    },
+                )
 
         update_data: Dict[str, Any] = {"status": next_status}
         if "progress_percent" in task_columns:
@@ -3557,6 +3926,55 @@ def send_learning_paths(
         release_connection(conn)
 
 
+@router.post("/{project_id}/report")
+def generate_project_report(project_id: int, user=Depends(get_current_user)):
+    if not user.get("id"):
+        raise HTTPException(status_code=401, detail={"code": "UNAUTHORIZED"})
+
+    conn = get_connection()
+    if conn is None:
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
+    cur = conn.cursor()
+    try:
+        current_employee = fetch_current_employee(cur, user)
+        ensure_project_management_access(cur, current_employee, project_id)
+        generated_by = current_employee.get("employee_id") or current_employee.get("id") or user.get("id")
+        report = build_project_report(cur, project_id, generated_by=generated_by)
+        report = save_project_report(cur, report)
+        conn.commit()
+        return {"report": report}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as exc:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"}) from exc
+    finally:
+        cur.close()
+        release_connection(conn)
+
+
+@router.get("/{project_id}/report")
+def get_latest_project_report(project_id: int, user=Depends(get_current_user)):
+    if not user.get("id"):
+        raise HTTPException(status_code=401, detail={"code": "UNAUTHORIZED"})
+
+    conn = get_connection()
+    if conn is None:
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
+    cur = conn.cursor()
+    try:
+        current_employee = fetch_current_employee(cur, user)
+        ensure_project_management_access(cur, current_employee, project_id)
+        report = load_latest_project_report(cur, project_id)
+        if not report:
+            raise HTTPException(status_code=404, detail={"code": "NOT_FOUND"})
+        return {"report": report}
+    finally:
+        cur.close()
+        release_connection(conn)
+
+
 @router.get("/notifications/me")
 def list_my_notifications(user=Depends(get_current_user)):
     if not user.get("id"):
@@ -3656,6 +4074,9 @@ def list_my_alerts(user=Depends(get_current_user)):
                 return {"alerts": []}
             where_parts.append("p.manager_id::text = %s")
             params.append(manager_id)
+            active_project_condition = _active_project_alert_condition(parts["project_columns"])
+            if active_project_condition:
+                where_parts.append(active_project_condition)
         else:
             # Review requests are actionable only by the manager of the project.
             # The alert's employee_id identifies the submitter, so without this
@@ -3672,6 +4093,15 @@ def list_my_alerts(user=Depends(get_current_user)):
             # does not grant access to another assignee's alert record.
             where_parts.append("a.employee_id::text = ANY(%s)")
             params.append(employee_identifiers)
+            if parts["task_join"]:
+                where_parts.append("(a.task_id IS NULL OR t.task_id IS NOT NULL)")
+            if parts["project_ref"] and parts["project_join"]:
+                where_parts.append(f"({parts['project_ref']} IS NULL OR p.project_id IS NOT NULL)")
+                active_project_condition = _active_project_alert_condition(parts["project_columns"])
+                if active_project_condition:
+                    where_parts.append(
+                        f"({parts['project_ref']} IS NULL OR ({active_project_condition}))"
+                    )
             unresolved_condition = _unresolved_alert_condition(alert_columns)
             if unresolved_condition:
                 where_parts.append(unresolved_condition)
@@ -3884,11 +4314,21 @@ def _resolve_alert_for_manager(
         if alert_dict.get("employee_id"):
             task_name = alert_dict.get("task_name") or "your task"
             project_name = alert_dict.get("project_name") or "your project"
+            resolver_name = (
+                str(current_employee.get("full_name") or current_employee.get("name") or "").strip()
+                or "Project manager"
+            )
             note_part = f' Manager note: "{resolution_note.strip()}"' if resolution_note and resolution_note.strip() else ""
             notification_title = (
-                f"Alert resolved for task '{task_name}' in project '{project_name}'.{note_part}"
+                f"{resolver_name} resolved the alert for task '{task_name}' in project '{project_name}'.{note_part}"
             )
-            _insert_notification(cur, alert_dict["employee_id"], "alert_resolved", notification_title)
+            _insert_notification(
+                cur,
+                alert_dict["employee_id"],
+                "alert_resolved",
+                notification_title,
+                is_read=True,
+            )
 
         conn.commit()
         return {"alert": alert_dict}

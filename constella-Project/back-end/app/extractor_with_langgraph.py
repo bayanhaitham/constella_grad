@@ -17,7 +17,6 @@ from .common_imports import (
     PdfReader,
     StateGraph,
     TypedDict as TTypedDict,
-    json as cjson,
     load_env,
     make_llm,
 )
@@ -31,9 +30,9 @@ SkillLevel = Literal["Junior", "Mid-Level", "Senior", "Expert", "Unknown"]
 
 CATEGORY_LIMITS: Dict[str, int] = {
     "hard_skill": 10,
-    "soft_skill": 6,
-    "tool_tech": 45,
-    "language": 6,
+    "soft_skill": 4,
+    "tool_tech": 22,
+    "language": 4,
 }
 
 GENERIC_FILLER_SKILLS = {
@@ -43,6 +42,27 @@ GENERIC_FILLER_SKILLS = {
     "communication",
     "project management",
     "management",
+}
+
+VAGUE_SKILLS = {
+    "programming",
+    "technical skills",
+    "computer skills",
+    "it skills",
+    "software",
+    "development",
+}
+
+WEAK_SOFT_SKILLS = {
+    "fast learner",
+    "hard working",
+    "hard worker",
+    "self motivated",
+    "self-motivated",
+    "dedicated",
+    "continuous learning",
+    "proactivity",
+    "proactive",
 }
 
 PROGRAMMING_LANGUAGES = {
@@ -68,6 +88,7 @@ PROGRAMMING_LANGUAGES = {
 }
 
 CANONICAL_TOOL_NAMES = {
+    "acl": "ACL",
     "aws": "AWS",
     "ci/cd": "CI/CD",
     "c": "C",
@@ -106,6 +127,7 @@ CANONICAL_TOOL_NAMES = {
     "postgres": "PostgreSQL",
     "postgresql": "PostgreSQL",
     "python": "Python",
+    "pytorch": "PyTorch",
     "react": "React",
     "rdbms": "RDBMS",
     "redis": "Redis",
@@ -116,11 +138,45 @@ CANONICAL_TOOL_NAMES = {
     "shell": "Shell",
     "swagger": "Swagger",
     "terraform": "Terraform",
+    "tensorflow": "TensorFlow",
     "tdd": "TDD",
     "typescript": "TypeScript",
     "matlab": "MATLAB",
+    "nat": "NAT",
+    "vlan": "VLAN",
     "yaml": "YAML",
     "socket programming": "Socket Programming",
+    ".net": ".NET",
+    ".net core": ".NET Core",
+    "adobe xd": "Adobe XD",
+    "angular": "Angular",
+    "apex": "Apex",
+    "asp.net": "ASP.NET",
+    "asp.net core": "ASP.NET Core",
+    "asp.net mvc": "ASP.NET MVC",
+    "autocad": "AutoCAD",
+    "bootstrap": "Bootstrap",
+    "bootstrape": "Bootstrap",
+    "ccna": "CCNA",
+    "cisco": "Cisco",
+    "css": "CSS",
+    "entity framework": "Entity Framework",
+    "html": "HTML",
+    "jquery": "jQuery",
+    "keras": "Keras",
+    "laravel": "Laravel",
+    "mvc framework": "ASP.NET MVC",
+    "powerbi": "Power BI",
+    "rest api": "REST API",
+    "salesforce": "Salesforce",
+    "spring boot": "Spring Boot",
+    "sql server": "SQL Server",
+    "vgg": "VGG",
+    "visualforce": "Visualforce",
+    "vue": "Vue.js",
+    "vue.js": "Vue.js",
+    "web api": "Web API",
+    "wep api": "Web API",
 }
 
 HUMAN_LANGUAGES = {
@@ -142,6 +198,7 @@ HUMAN_LANGUAGES = {
 }
 
 COMMON_TOOLS_AND_TECH = {
+    "acl",
     "react",
     "next.js",
     "node.js",
@@ -153,6 +210,7 @@ COMMON_TOOLS_AND_TECH = {
     "postgres",
     "mysql",
     "mongodb",
+    "nat",
     "docker",
     "kubernetes",
     "aws",
@@ -184,11 +242,40 @@ COMMON_TOOLS_AND_TECH = {
     "sequelize.js",
     "swagger",
     "tdd",
+    "vlan",
     "yaml",
     "http",
     "fuse",
     "lkms",
     "multi-threading",
+    ".net",
+    ".net core",
+    "adobe xd",
+    "angular",
+    "apex",
+    "asp.net",
+    "asp.net core",
+    "asp.net mvc",
+    "autocad",
+    "bootstrap",
+    "ccna",
+    "cisco",
+    "css",
+    "entity framework",
+    "html",
+    "jquery",
+    "keras",
+    "laravel",
+    "powerbi",
+    "rest api",
+    "salesforce",
+    "spring boot",
+    "sql server",
+    "vgg",
+    "visualforce",
+    "vue",
+    "vue.js",
+    "web api",
 }
 
 HEURISTIC_HARD_SKILLS = {
@@ -205,6 +292,234 @@ HEURISTIC_HARD_SKILLS = {
     "Concurrent Programming": ("multi-threading", "multi threaded", "concurrent"),
 }
 
+SEMANTIC_CAPABILITY_RULES = (
+    {
+        "name": "Frontend Development",
+        "any": (
+            "html",
+            "css",
+            "javascript",
+            "typescript",
+            "react",
+            "angular",
+            "vue",
+            "bootstrap",
+            "jquery",
+            "ui",
+            "user interface",
+            "responsive design",
+        ),
+    },
+    {
+        "name": "Backend Development",
+        "any": (
+            "asp.net",
+            "node.js",
+            "express.js",
+            "express",
+            "nest.js",
+            "fastapi",
+            "django",
+            "flask",
+            "spring boot",
+            "laravel",
+            "c#",
+            "java",
+            "php",
+            "go",
+            "rest api",
+            "web api",
+            "server-side",
+            "server side",
+        ),
+    },
+    {
+        "name": ".NET Development",
+        "any": (".net", ".net core", "asp.net", "asp.net core", "asp.net mvc", "c#", "mvc", "web api"),
+    },
+    {
+        "name": "Full-Stack Development",
+        "any": ("full stack", "full-stack"),
+        "all_groups": (
+            (
+                "html",
+                "css",
+                "javascript",
+                "typescript",
+                "react",
+                "angular",
+                "vue",
+                "frontend",
+                "front-end",
+            ),
+            (
+                "asp.net",
+                "node.js",
+                "express",
+                "fastapi",
+                "django",
+                "flask",
+                "rest api",
+                "web api",
+                "backend",
+                "back-end",
+                "server-side",
+            ),
+        ),
+    },
+    {
+        "name": "Web Development",
+        "any": (
+            "website",
+            "websites",
+            "web application",
+            "web applications",
+            "web app",
+            "web apps",
+            "web forms",
+            "mvc",
+            "api",
+            "frontend",
+            "backend",
+            "front-end",
+            "back-end",
+        ),
+    },
+    {
+        "name": "Database Management",
+        "any": (
+            "sql",
+            "sql server",
+            "postgresql",
+            "mysql",
+            "mongodb",
+            "redis",
+            "database",
+            "databases",
+            "data tables",
+            "relationships",
+            "schema",
+            "orm",
+            "entity framework",
+            "sequelize",
+            "gorm",
+        ),
+    },
+    {
+        "name": "Database Design",
+        "any": (
+            "created tables",
+            "create tables",
+            "linked tables",
+            "schema design",
+            "relationships between tables",
+            "database design",
+        ),
+    },
+    {
+        "name": "Network Administration",
+        "any": ("vlan", "acl", "nat", "cisco", "ccna", "routers", "switches", "network hardware"),
+    },
+    {
+        "name": "Network Infrastructure",
+        "any": ("network infrastructure", "routers", "switches", "network hardware", "vlan", "acl", "nat"),
+    },
+    {
+        "name": "Technical Support",
+        "any": ("user accounts", "password reset", "troubleshooting", "replacing hardware", "technical support"),
+    },
+    {
+        "name": "Salesforce Development",
+        "any": ("apex", "visualforce", "web components", "salesforce developer"),
+    },
+    {
+        "name": "Salesforce Administration",
+        "any": ("salesforce administrator", "salesforce administration", "flows", "salesforce"),
+    },
+    {
+        "name": "Data Analysis",
+        "any": ("data analysis", "statistics", "reports", "excel", "power bi", "tableau", "sql"),
+    },
+    {
+        "name": "Business Intelligence",
+        "any": ("dashboards", "power bi", "tableau", "reports", "business intelligence"),
+    },
+    {
+        "name": "Machine Learning",
+        "any": ("machine learning", "model training", "tensorflow", "pytorch", "keras", "nlp"),
+    },
+    {
+        "name": "Deep Learning",
+        "any": ("deep learning", "cnn", "neural networks", "pytorch", "keras", "tensorflow", "vgg"),
+    },
+    {
+        "name": "Computer Vision",
+        "any": ("computer vision", "image classification", "cnn", "vgg", "transfer learning"),
+    },
+    {
+        "name": "Natural Language Processing",
+        "any": ("nlp", "natural language processing"),
+    },
+    {
+        "name": "Digital Signal Processing",
+        "any": ("dsp", "signal processing", "audio", "sound", "voice recognition"),
+    },
+    {
+        "name": "DevOps",
+        "any": ("ci/cd", "docker", "kubernetes", "terraform", "linux deployment", "github actions", "pipelines"),
+    },
+    {
+        "name": "Infrastructure Automation",
+        "any": ("terraform", "infrastructure automation", "deployment pipelines", "github actions", "ci/cd"),
+    },
+    {
+        "name": "Systems Programming",
+        "any": (
+            "kernel",
+            "filesystem",
+            "fuse",
+            "linux namespaces",
+            "cgroups",
+            "shell",
+            "socket programming",
+            "process scheduling",
+            "memory management",
+        ),
+    },
+    {
+        "name": "UI/UX Design",
+        "any": ("figma", "adobe xd", "ui/ux", "wireframes", "prototypes", "user interface"),
+    },
+    {
+        "name": "Graphic Design",
+        "any": ("photoshop", "illustrator", "graphic design", "brand assets"),
+    },
+    {
+        "name": "Sales",
+        "any": ("sales", "leads", "real estate", "account management"),
+    },
+    {
+        "name": "Customer Relationship Management",
+        "any": ("clients", "crm", "customer relationship", "account management"),
+    },
+    {
+        "name": "Accounting",
+        "any": ("accounting", "bookkeeping", "tax", "invoices", "auditing"),
+    },
+    {
+        "name": "Finance",
+        "any": ("financial statements", "finance", "tax", "auditing"),
+    },
+    {
+        "name": "Engineering Design",
+        "any": ("autocad", "revit", "electrical", "mechanical", "plumbing", "engineering design"),
+    },
+    {
+        "name": "Site Supervision",
+        "any": ("construction", "site supervision", "site engineer"),
+    },
+)
+
 HEURISTIC_SOFT_SKILLS = {
     "Collaboration": ("collaborative", "worked with the team", "peers", "colleagues"),
     "Proactivity": ("proactive", "sought out feedback", "actively worked"),
@@ -216,15 +531,41 @@ HEURISTIC_SOFT_SKILLS = {
 CANONICAL_HARD_SKILL_NAMES = {
     "api development": "API Development",
     "backend development": "Backend Development",
+    "business intelligence": "Business Intelligence",
+    "ci cd pipelines": "DevOps",
+    "computer vision": "Computer Vision",
+    "customer relationship management": "Customer Relationship Management",
+    "database design": "Database Design",
     "concurrent programming": "Concurrent Programming",
     "containerization": "Containerization",
     "database management": "Database Management",
+    "deep learning": "Deep Learning",
+    "digital signal processing": "Digital Signal Processing",
     "devops": "DevOps",
+    "dot net development": ".NET Development",
+    ".net development": ".NET Development",
+    "engineering design": "Engineering Design",
+    "finance": "Finance",
+    "frontend development": "Frontend Development",
+    "full stack development": "Full-Stack Development",
+    "full-stack development": "Full-Stack Development",
+    "graphic design": "Graphic Design",
+    "infrastructure automation": "Infrastructure Automation",
+    "machine learning": "Machine Learning",
     "microservices": "Microservices",
+    "natural language processing": "Natural Language Processing",
+    "network administration": "Network Administration",
+    "network infrastructure": "Network Infrastructure",
     "performance optimization": "Performance Optimization",
+    "salesforce administration": "Salesforce Administration",
+    "salesforce development": "Salesforce Development",
+    "site supervision": "Site Supervision",
     "software engineering": "Software Engineering",
     "systems programming": "Systems Programming",
+    "technical support": "Technical Support",
     "test driven development": "Test Driven Development",
+    "ui ux design": "UI/UX Design",
+    "web development": "Web Development",
 }
 
 
@@ -261,6 +602,98 @@ def _model_to_dict(result: BaseModel | dict) -> dict:
     return result if isinstance(result, dict) else result.model_dump()
 
 
+def _make_extraction_prompt() -> ChatPromptTemplate:
+    system_msg = """Analyze the CV and extract a balanced skill profile for task assignment and team building.
+
+Do not copy keywords blindly.
+Do not extract every possible word.
+Do not return vague skills.
+Do not miss important capabilities shown by projects, responsibilities, experience, certificates, or skills.
+
+Extract two kinds of value:
+1. Capabilities: what the candidate can do.
+2. Tools: what the candidate used.
+
+Categories:
+hard_skill = professional capability or domain.
+tool_tech = named tool, software, framework, programming language, database, platform, protocol, certification, or technology.
+soft_skill = behavioral skill proven by strong action evidence.
+language = spoken human language only.
+
+Programming languages are tool_tech, never language.
+
+Rules:
+- Use the whole CV, not only the Skills section.
+- A hard skill can be inferred from evidence even if the exact name is not written.
+- Keep skills useful for assigning real tasks.
+- Remove vague skills like Programming, Technical Skills, Computer Skills, IT Skills, Software.
+- Do not extract Java from JavaScript.
+- Do not extract C from C++ unless C is separately mentioned.
+- Normalize names: Powerbi -> Power BI, Bootstrape -> Bootstrap, Web Api/Wep Api -> Web API, MVC framework -> ASP.NET MVC, sql server -> SQL Server.
+- If the CV shows websites or web applications, extract Web Development.
+- If it shows backend frameworks, APIs, server-side work, or databases, extract Backend Development.
+- If it shows Angular/React/HTML/CSS/JavaScript/TypeScript/UI work, extract Frontend Development.
+- If it shows .NET, ASP.NET, C#, MVC, Web API, or .NET Core, extract .NET Development.
+- If it shows tables, relationships, schema, SQL databases, or database creation, extract Database Design or Database Management.
+- If it shows VLAN, ACL, NAT, Cisco, routers, switches, hardware, or user account support, extract Network Administration or Technical Support.
+- If it shows CI/CD, Docker, Kubernetes, Terraform, deployment pipelines, or infrastructure automation, extract DevOps or Infrastructure Automation.
+- If it shows CNN, PyTorch, Keras, VGG, image classification, model training, or transfer learning, extract Deep Learning and Computer Vision.
+- If it shows DSP, signal processing, audio, sound, or voice recognition, extract Digital Signal Processing.
+
+Balance:
+For normal CVs, aim for:
+hard_skill: 5-10
+tool_tech: 8-20
+soft_skill: 0-4
+language: 0-4
+
+For very senior/rich CVs, do not exceed:
+hard_skill: 10
+tool_tech: 22
+soft_skill: 4
+language: 4
+
+Soft skills:
+Only extract soft skills with strong action evidence such as led, managed, coordinated, presented, negotiated, interviewed, mentored, collaborated with team members, or communicated with clients/stakeholders.
+Do not extract weak personality claims like fast learner, hard working, self motivated, proactive, continuous learning, dedicated.
+
+Years:
+Set years_experience above 0 only if explicit duration or dates prove it.
+Otherwise use 0.0.
+
+Skill level:
+Junior = listed only, coursework, training, basic project.
+Mid-Level = real project/work usage, implemented/built/designed/tested something.
+Senior = ownership, architecture, production responsibility, leadership, mentoring, 4+ years.
+Expert = 7+ years or recognized authority.
+Unknown = mentioned but not enough context.
+
+Every skill must include short evidence from the CV.
+
+Before returning:
+- Add missing semantic capabilities.
+- Remove vague/general skills.
+- Remove weak soft skills.
+- Remove duplicates.
+- Fix categories.
+- Fix normalized names.
+- Keep the result balanced.
+
+Return only valid JSON:
+{{
+  "skills": [
+    {{
+      "name": "string",
+      "category": "hard_skill|tool_tech|soft_skill|language",
+      "years_experience": 0.0,
+      "skill_level": "Junior|Mid-Level|Senior|Expert|Unknown",
+      "evidence": "short evidence from CV"
+    }}
+  ]
+}}"""
+    return ChatPromptTemplate.from_messages([("system", system_msg), ("human", "{cv_text}")])
+
+
 def _normalize_text(value: Any) -> str:
     return " ".join(
         str(value or "")
@@ -277,8 +710,6 @@ def _contains_normalized_term(text: str, term: str) -> bool:
     clean_term = _normalize_text(term)
     if not clean_term:
         return False
-    if len(clean_term) >= 5 and clean_term in clean_text:
-        return True
     return bool(
         re.search(
             rf"(?<![a-z0-9+#]){re.escape(clean_term)}(?![a-z0-9+#])",
@@ -321,6 +752,51 @@ def _find_evidence_snippet(cv_text: str, term: str) -> str:
         if _contains_normalized_term(line, term):
             return line.strip()[:180]
     return term
+
+
+def _first_matching_marker(cv_text: str, markers: tuple[str, ...]) -> str | None:
+    return next((marker for marker in markers if _contains_normalized_term(cv_text, marker)), None)
+
+
+def _rule_matches(cv_text: str, rule: dict) -> str | None:
+    direct_marker = _first_matching_marker(cv_text, tuple(rule.get("any", ())))
+    if direct_marker:
+        return direct_marker
+
+    all_groups = rule.get("all_groups") or ()
+    if all_groups:
+        matched_markers = []
+        for group in all_groups:
+            marker = _first_matching_marker(cv_text, tuple(group))
+            if not marker:
+                return None
+            matched_markers.append(marker)
+        return matched_markers[0]
+
+    return None
+
+
+def _semantic_map_from_text(cv_text: str) -> dict:
+    skills: List[dict] = []
+
+    def add_skill(name: str, category: str, marker: str, level: str = "Mid-Level") -> None:
+        skills.append(
+            {
+                "name": name,
+                "category": category,
+                "years_experience": 0.0,
+                "skill_level": level,
+                "level": level,
+                "evidence": _find_evidence_snippet(cv_text, marker),
+            }
+        )
+
+    for rule in SEMANTIC_CAPABILITY_RULES:
+        marker = _rule_matches(cv_text, rule)
+        if marker:
+            add_skill(str(rule["name"]), "hard_skill", marker)
+
+    return {"skills": skills}
 
 
 def _skill_name(item: Any) -> str:
@@ -458,6 +934,10 @@ def _normalize_skill_item(raw: Any, cv_text: str) -> dict | None:
         return None
 
     normalized_name = _normalize_text(name)
+    if normalized_name in VAGUE_SKILLS:
+        return None
+    if category == "soft_skill" and normalized_name in WEAK_SOFT_SKILLS:
+        return None
     if (
         normalized_name in GENERIC_FILLER_SKILLS
         and normalized_name not in _normalize_text(cv_text)
@@ -610,6 +1090,8 @@ def _heuristic_extract_from_text(cv_text: str) -> dict:
         if marker:
             add_skill(hard_skill, "hard_skill", _find_evidence_snippet(cv_text, marker), "Mid-Level")
 
+    skills.extend(_semantic_map_from_text(cv_text)["skills"])
+
     soft_evidence = {
         "Leadership": ("led", "lead", "supervised", "mentored"),
         "Problem Solving": ("solved", "resolved", "debugged", "troubleshot", "optimized"),
@@ -646,62 +1128,13 @@ def _reflect_and_validate_skills(initial_skills: dict, cv_text: str) -> dict:
     """Reflection node core: merge sources, verify evidence, de-duplicate, and cap output."""
     flat = list(initial_skills.get("skills") or [])
     flat.extend(_flatten_summary(_heuristic_extract_from_text(cv_text)))
+    flat.extend(_semantic_map_from_text(cv_text)["skills"])
     return _normalize_and_balance_payload({"skills": flat}, cv_text)
 
 
 def extraction_node(state: GraphState):
     cv_text = state["cv_text"]
-
-    system_msg = """You are an expert CV skill extraction engine. Extract only skills with evidence in the CV text.
-
-STRICT BALANCED EXTRACTION RULES:
-- Extract skills across ALL four categories equally and proportionally based on what is actually in the CV.
-- The four categories are: hard_skill, soft_skill, tool_tech, language.
-- Do NOT over-extract from one category at the expense of others.
-- Category rules:
-  - hard_skill: Core technical competencies (e.g., Machine Learning, Backend Development, Civil Engineering). Maximum 10.
-  - soft_skill: Interpersonal/behavioral traits explicitly evidenced by activities in the CV (e.g., "Led a team" -> Leadership, "Presented to clients" -> Communication). Maximum 6.
-  - tool_tech: Specific named software, frameworks, platforms, libraries, and programming languages (e.g., Python, Java, React, PostgreSQL, Figma, Docker). Maximum 45.
-  - language: Human spoken languages only (e.g., Arabic, English, French). Maximum 6.
-- If a category genuinely has no evidence in the CV, return an empty list for that category. Do NOT invent skills to fill it.
-
-STRICT EVIDENCE RULES:
-- You MUST ONLY extract skills that are explicitly mentioned or directly evidenced by a short quote from the CV.
-- Do not infer skills from job title, employer, industry, or generic responsibilities.
-- Do NOT extract generic filler such as "Data Analysis", "Problem Solving", "Leadership", "Communication", or "Project Management" unless the CV directly supports it with a specific skill line, certification, coursework, or activity.
-- If a CV says only "read reports" or "prepared reports", do NOT extract "Data Analysis".
-- Every extracted skill MUST include `evidence`: a short exact quote from the CV that justifies the skill.
-- If you cannot provide evidence, do not add the skill.
-
-EXPERIENCE AND LEVEL RULES:
-For every skill, attach:
-- `years_experience`: float
-  - Look for EXPLICIT duration mentions: "3 years of Python", "since 2019", "2018-2022".
-  - If a date range is given, calculate the years: "2020-2024" = 4 years.
-  - If no skill-specific duration is mentioned but the skill is used in a job role, estimate conservatively based on the employment duration.
-  - If there is absolutely no evidence, return 0.
-- `skill_level`: "Junior" | "Mid-Level" | "Senior" | "Expert" | "Unknown"
-  - Junior: beginner, learning, coursework only, internship, less than 1 year.
-  - Mid-Level: 1-3 years, used in projects, self-described as intermediate.
-  - Senior: 4+ years, led projects using the skill, mentored others in it.
-  - Expert: published work, certified expert, 7+ years, recognized authority.
-  - Unknown: no evidence of proficiency level.
-  - DO NOT default everything to Junior. If the person has 5 years of Java, use Senior.
-
-Return JSON matching this schema:
-{{
-  "skills": [
-    {{
-      "name": "string",
-      "category": "hard_skill|soft_skill|tool_tech|language",
-      "years_experience": 0.0,
-      "skill_level": "Junior|Mid-Level|Senior|Expert|Unknown",
-      "evidence": "short exact quote from the CV"
-    }}
-  ]
-}}"""
-
-    prompt = ChatPromptTemplate.from_messages([("system", system_msg), ("human", "{cv_text}")])
+    prompt = _make_extraction_prompt()
     chain = prompt | llm.with_structured_output(SkillsExtraction)
     result = chain.invoke({"cv_text": cv_text})
     return {"initial_skills": _normalize_and_balance_payload(_model_to_dict(result), cv_text)}

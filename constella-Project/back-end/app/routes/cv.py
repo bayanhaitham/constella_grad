@@ -7,6 +7,7 @@ from pydantic import BaseModel, constr
 from app.extractor_with_langgraph import extract_skills_from_bytes
 from app.db import get_connection, release_connection
 from app.auth_guard import get_current_user
+from app.skill_matching import upsert_employee_skill_vectors
 
 router = APIRouter(prefix="/cv", tags=["CV"])
 logger = logging.getLogger(__name__)
@@ -250,6 +251,17 @@ def save_skills(payload: SkillSaveRequest, user=Depends(get_current_user)):
                 )
 
         conn.commit()
+        try:
+            vector_skills = [
+                {
+                    "name": name,
+                    "category": categorized_lookup.get(name, ""),
+                }
+                for name in skills
+            ]
+            upsert_employee_skill_vectors(emp_id, vector_skills)
+        except Exception as exc:
+            logger.warning("Employee skill vector upsert failed for %s: %s", emp_id, exc)
         return {"saved_skills": saved}
     finally:
         cur.close()

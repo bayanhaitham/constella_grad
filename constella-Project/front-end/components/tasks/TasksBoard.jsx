@@ -119,6 +119,41 @@ function serializeDraft(draft) {
   };
 }
 
+function statusNeedsCompletedDependencies(status) {
+  const normalized = normalizeTaskStatus(status);
+  return [
+    TASK_STATUS.IN_PROGRESS,
+    TASK_STATUS.REVIEW,
+    TASK_STATUS.DONE,
+  ].includes(normalized);
+}
+
+function getVisibleIncompleteDependencies(task, allTasks = []) {
+  const dependencyRows = Array.isArray(task?.dependencies) ? task.dependencies : [];
+  if (!dependencyRows.length) return [];
+
+  const tasksById = new Map(
+    allTasks
+      .filter((item) => item?.rawTaskId !== undefined && item?.rawTaskId !== null)
+      .map((item) => [String(item.rawTaskId), item])
+  );
+
+  return dependencyRows
+    .map((dependency) => {
+      const dependencyId = dependency?.task_id ?? dependency?.id;
+      const dependencyTask = tasksById.get(String(dependencyId));
+      if (!dependencyTask || dependencyTask.status === TASK_STATUS.DONE) {
+        return null;
+      }
+      return {
+        id: dependencyId,
+        title: dependencyTask.title || dependency?.task_name || "Dependency task",
+        status: dependencyTask.status,
+      };
+    })
+    .filter(Boolean);
+}
+
 export default function TasksBoard() {
   const router = useRouter();
   const pathname = usePathname();
@@ -431,6 +466,21 @@ export default function TasksBoard() {
           message: "Only a project manager can move tasks into or out of Delayed.",
         });
         return;
+      }
+      if (statusNeedsCompletedDependencies(normalizedStatus)) {
+        const incompleteDependencies = getVisibleIncompleteDependencies(task, tasks);
+        if (incompleteDependencies.length) {
+          const dependencyNames = incompleteDependencies
+            .slice(0, 3)
+            .map((item) => item.title)
+            .join(", ");
+          showToast({
+            type: "warning",
+            title: "Dependencies not complete",
+            message: `Finish the dependency ${incompleteDependencies.length === 1 ? "task" : "tasks"} first: ${dependencyNames}.`,
+          });
+          return;
+        }
       }
       if (normalizedStatus === TASK_STATUS.BLOCKED) {
         setBlockerTask(task);

@@ -23,7 +23,7 @@ from .common_imports import (
 
 from pypdf import PdfReader
 from math import ceil
-from typing import Literal
+from typing import Dict, Literal
 # Load environment variables (API keys, etc.)
 load_env()
 
@@ -31,11 +31,23 @@ load_env()
 _llm = None
 
 
+class ProjectAnalyzerRateLimitError(RuntimeError):
+    """Raised when the upstream LLM provider refuses project analysis for rate limits."""
+
+
 def _get_llm():
     global _llm
     if _llm is None:
         _llm = make_llm()
     return _llm
+
+
+def is_rate_limit_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in ("rate_limit", "rate limit", "rate_limit_exceeded", "429")
+    )
 
 
 
@@ -86,6 +98,7 @@ class RequiredSkill(BaseModel):
 
     name: str
     required_level: Literal["Junior", "Mid-Level", "Senior", "Expert"]
+    importance: Literal["critical", "important", "optional"] = "important"
 
 
 class ProjectTask(BaseModel):
@@ -113,6 +126,10 @@ class ProjectTask(BaseModel):
     )
     estimated_hours: float = Field(
         4.0, ge=0.5, description="Focused employee effort required for the task"
+    )
+    task_work_style: Dict[str, Literal["Low", "Moderate", "High"]] = Field(
+        default_factory=dict,
+        description="Task-level work-style demand by assessment dimension.",
     )
 
 
@@ -269,10 +286,21 @@ Rules:
       "name": "string",
       "description": "string",
       "depends_on": ["string", ...],
-      "skills": [{{"name": "string", "required_level": "Junior|Mid-Level|Senior|Expert"}}, ...],
+      "skills": [{{"name": "string", "required_level": "Junior|Mid-Level|Senior|Expert", "importance": "critical|important|optional"}}, ...],
       "start_days_from_kickoff": 0,
       "duration_days": 0,
-      "estimated_hours": 0
+      "estimated_hours": 0,
+      "task_work_style": {{
+        "collaboration": "Low|Moderate|High",
+        "meeting_comfort": "Low|Moderate|High",
+        "async_preference": "Low|Moderate|High",
+        "structure_preference": "Low|Moderate|High",
+        "ownership": "Low|Moderate|High",
+        "deep_focus": "Low|Moderate|High",
+        "ambiguity_tolerance": "Low|Moderate|High",
+        "autonomy_preference": "Low|Moderate|High",
+        "pace_preference": "Low|Moderate|High"
+      }}
     }}
   ],
   "all_skills": [],
@@ -280,10 +308,12 @@ Rules:
 }}
 - Break the project into 6–12 concrete tasks with clear sequencing; `depends_on` should reference other task names (use [] for the first tasks).
 - Each task's `skills` must contain only skill/tool objects specific to that task.
+- Set each skill's `importance`: critical for blocking/core skills, important for normal required skills, optional for supporting tools.
 - Estimate task complexity from its description and scope: easy tasks require Junior,
   medium tasks require Mid-Level, complex tasks require Senior, and highly specialized,
   high-risk, or architecture/leadership tasks require Expert. Set `required_level` for
   every skill independently; do not assign one blanket level to all task skills.
+- Add `task_work_style` only for dimensions relevant to the task. Use High for strong demands, Moderate for normal demands, Low for low demand.
 - Provide rough timing: `start_days_from_kickoff` as an integer working-day offset (0 for day one), `duration_days` as elapsed working days, and `estimated_hours` as actual focused effort.
 - Estimate effort realistically rather than multiplying duration by 8. Small research/search tasks are usually 2–6 hours, routine implementation tasks 6–16 hours, and only genuinely complex tasks should exceed 16 hours.
 - Ensure `duration_days` provides enough capacity for `estimated_hours` at no more than 8 focused hours per working day.
@@ -292,7 +322,15 @@ Rules:
 - `rationale` should be 1-2 sentences explaining why these skills are needed.
 """
 
-    response = _get_llm().invoke(prompt)
+    try:
+        response = _get_llm().invoke(prompt)
+    except Exception as exc:
+        if is_rate_limit_error(exc):
+            raise ProjectAnalyzerRateLimitError(
+                "The AI project analyzer is temporarily rate-limited. Please wait a few minutes and try again."
+            ) from exc
+        raise
+
     raw = response.content
     json_text = extract_json_string(raw)
 

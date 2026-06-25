@@ -1,16 +1,19 @@
 import logging
+import os
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from app.alert_scheduler import start_alert_scheduler, stop_alert_scheduler
-from app.routes import auth, cv, dashboard, employees, projects, tasks
-import os
 from dotenv import load_dotenv
 
-load_dotenv()
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_DIR / ".env")
+
+from app.alert_scheduler import start_alert_scheduler, stop_alert_scheduler
+from app.routes import auth, cv, dashboard, employees, projects, tasks
 
 app = FastAPI(title="Constella API")
 
@@ -62,6 +65,7 @@ def _code_from_status(status_code: int) -> str:
         403: "FORBIDDEN",
         404: "NOT_FOUND",
         422: "VALIDATION_ERROR",
+        429: "RATE_LIMITED",
     }.get(status_code, "SERVER_ERROR")
 
 
@@ -71,6 +75,9 @@ def _friendly_message(code: str, status_code: int) -> str:
         "UNAUTHORIZED": "Please sign in again.",
         "FORBIDDEN": "You do not have access to this resource.",
         "NOT_FOUND": "Not found.",
+        "RATE_LIMITED": "Too many requests. Please wait a few minutes and try again.",
+        "CV_EXTRACTOR_RATE_LIMITED": "The AI extractor is temporarily rate-limited. Please wait a few minutes and try again.",
+        "PROJECT_ANALYZER_RATE_LIMITED": "The AI project analyzer is temporarily rate-limited. Please wait a few minutes and try again.",
         "VALIDATION_ERROR": "Some fields are invalid. Please review and try again.",
         "SERVER_ERROR": "Server error. Please try again.",
     }
@@ -83,7 +90,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     detail = exc.detail
     if isinstance(detail, dict) and detail.get("code"):
         code = detail.get("code")
-        message = _friendly_message(code, exc.status_code)
+        message = detail.get("message") or _friendly_message(code, exc.status_code)
     else:
         code = _code_from_status(exc.status_code)
         if isinstance(detail, str) and detail.strip() and exc.status_code < 500:
