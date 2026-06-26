@@ -61,6 +61,27 @@ const formatPercent = (value) => {
   return `${Math.round(normalized)}%`;
 };
 
+const getReportKpiTone = ({ label = "", value, scoreValue, risk = false } = {}) => {
+  const labelText = String(label).toLowerCase();
+  const isRisk =
+    risk || /\b(late|blocked|overdue|unresolved|risk|issue|delay|failed)\b/.test(labelText);
+  const parsedScore =
+    scoreValue !== undefined && scoreValue !== null && scoreValue !== ""
+      ? Number.parseFloat(scoreValue)
+      : Number.parseFloat(String(value ?? "").replace("%", ""));
+
+  if (!Number.isFinite(parsedScore)) return "neutral";
+
+  const normalizedScore = parsedScore <= 1 && !String(value ?? "").includes("%")
+    ? parsedScore * 100
+    : parsedScore;
+
+  if (isRisk) return normalizedScore === 0 ? "good" : "bad";
+  if (normalizedScore >= 85) return "good";
+  if (normalizedScore >= 60) return "warn";
+  return "bad";
+};
+
 const escapeHtml = (value) =>
   String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -97,12 +118,15 @@ const buildReportDownloadHtml = (report) => {
   const projectName = overview.project_name || "Project report";
   const workStyleProfiles = Array.isArray(workStyle.profiles) ? workStyle.profiles : [];
 
-  const metricCard = (label, value) => `
+  const metricCard = (label, value, options = {}) => {
+    const tone = getReportKpiTone({ label, value, ...options });
+    return `
     <div class="metric">
       <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(value)}</strong>
+      <strong class="kpi-value kpi-${escapeHtml(tone)}">${escapeHtml(value)}</strong>
     </div>
   `;
+  };
   const definitionRow = (label, value) => `
     <tr>
       <th>${escapeHtml(label)}</th>
@@ -111,7 +135,7 @@ const buildReportDownloadHtml = (report) => {
   `;
   const listItems = (items, emptyText = "No data available.") =>
     items.length
-      ? items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+      ? items.map((item) => `<li title="${escapeHtml(item)}">${escapeHtml(item)}</li>`).join("")
       : `<li>${escapeHtml(emptyText)}</li>`;
 
   const teamRows = team.length
@@ -197,28 +221,34 @@ const buildReportDownloadHtml = (report) => {
   <meta charset="utf-8" />
   <title>${escapeHtml(projectName)} Report</title>
   <style>
-    body { margin: 0; padding: 40px; font-family: Arial, sans-serif; color: #172033; background: #f5f7fb; }
-    main { max-width: 980px; margin: 0 auto; background: #fff; border: 1px solid #dde3ef; border-radius: 16px; padding: 32px; }
+    body { margin: 0; padding: 40px; font-family: Arial, sans-serif; color: #e2e8f0; background: #090b12; }
+    main { max-width: 1040px; margin: 0 auto; background: #111420; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 18px; padding: 36px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.38); }
     h1, h2, h3, p { margin-top: 0; }
-    h1 { font-size: 30px; margin-bottom: 8px; }
-    h2 { font-size: 18px; margin: 28px 0 12px; padding-bottom: 8px; border-bottom: 1px solid #e5e9f2; }
-    .muted { color: #667085; }
-    .summary { padding: 18px; border-radius: 12px; background: #f7f3ff; border: 1px solid #e7d7ff; line-height: 1.6; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 20px 0; }
-    .metric { padding: 14px; border-radius: 12px; border: 1px solid #e5e9f2; background: #fafbff; }
-    .metric span { display: block; font-size: 12px; color: #667085; margin-bottom: 6px; }
-    .metric strong { font-size: 20px; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
-    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e5e9f2; vertical-align: top; }
-    th { color: #475467; background: #f8fafc; font-weight: 700; }
+    h1 { font-size: 32px; margin-bottom: 8px; letter-spacing: 0; color: #f8fafc; }
+    h2 { font-size: 18px; margin: 30px 0 12px; padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.18); color: #f8fafc; }
+    .muted { color: #94a3b8; }
+    .summary { padding: 20px; border-radius: 14px; background: rgba(168, 85, 247, 0.09); border: 1px solid rgba(168, 85, 247, 0.22); border-left: 4px solid #a855f7; line-height: 1.7; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin: 22px 0; }
+    .metric { padding: 16px; min-height: 84px; border-radius: 14px; border: 1px solid rgba(148, 163, 184, 0.18); background: rgba(255, 255, 255, 0.045); display: grid; align-content: space-between; }
+    .metric span { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+    .metric strong { font-size: 24px; line-height: 1; }
+    .kpi-good { color: #16a34a; }
+    .kpi-warn { color: #ca8a04; }
+    .kpi-bad { color: #dc2626; }
+    .kpi-neutral { color: #f8fafc; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 18px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 12px; overflow: hidden; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.14); vertical-align: top; line-height: 1.5; }
+    th { color: #94a3b8; background: rgba(15, 23, 42, 0.42); font-weight: 700; }
     ul { padding-left: 20px; line-height: 1.6; }
+    .takeaways { list-style: none; padding-left: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .takeaways li { min-height: 88px; padding: 14px; border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 12px; background: rgba(15, 23, 42, 0.34); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
     .recommendations li { margin-bottom: 12px; }
-    .recommendations span { display: block; color: #667085; font-size: 13px; margin: 3px 0; }
-    .compatibility-panel { padding: 18px; border-radius: 12px; background: #f0f9ff; border: 1px solid #bae6fd; margin-bottom: 14px; }
-    .compatibility-panel strong { display: block; font-size: 28px; margin-bottom: 6px; color: #0f172a; }
+    .recommendations span { display: block; color: #94a3b8; font-size: 13px; margin: 3px 0; }
+    .compatibility-panel { padding: 18px; border-radius: 14px; background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(34, 197, 94, 0.09)); border: 1px solid rgba(56, 189, 248, 0.26); margin-bottom: 14px; }
+    .compatibility-panel strong { display: block; font-size: 28px; margin-bottom: 6px; color: #f8fafc; }
     .compatibility-panel p { margin: 0 0 8px; line-height: 1.55; }
-    .lessons { padding-left: 0; list-style-position: inside; text-align: center; }
-    @media print { body { background: #fff; padding: 0; } main { border: 0; border-radius: 0; } }
+    .lessons { max-width: 820px; padding-left: 0; list-style-position: inside; text-align: center; }
+    @media print { body { background: #090b12; padding: 0; } main { border: 0; border-radius: 0; } }
   </style>
 </head>
 <body>
@@ -230,15 +260,15 @@ const buildReportDownloadHtml = (report) => {
     <section class="summary">${escapeHtml(report?.ai_summary || "No summary available.")}</section>
 
     <h2>Stakeholder Takeaways</h2>
-    <ul>${listItems(takeaways, "No stakeholder takeaways available.")}</ul>
+    <ul class="takeaways">${listItems(takeaways, "No stakeholder takeaways available.")}</ul>
 
     <section class="metrics">
-      ${metricCard("Completion", formatPercent(metrics.completion_rate))}
-      ${metricCard("Tasks", `${formatReportValue(metrics.completed_tasks, 0)}/${formatReportValue(metrics.total_tasks, 0)}`)}
-      ${metricCard("Late", formatReportValue(metrics.late_tasks, 0))}
-      ${metricCard("Skill match", formatPercent(metrics.average_skill_match))}
-      ${metricCard("Load balance", formatPercent(metrics.load_balance_score))}
-      ${metricCard("Team compatibility", formatPercent(metrics.team_compatibility))}
+      ${metricCard("Completion", formatPercent(metrics.completion_rate), { scoreValue: metrics.completion_rate })}
+      ${metricCard("Tasks", `${formatReportValue(metrics.completed_tasks, 0)}/${formatReportValue(metrics.total_tasks, 0)}`, { scoreValue: metrics.completion_rate })}
+      ${metricCard("Late", formatReportValue(metrics.late_tasks, 0), { risk: true })}
+      ${metricCard("Skill match", formatPercent(metrics.average_skill_match), { scoreValue: metrics.average_skill_match })}
+      ${metricCard("Load balance", formatPercent(metrics.load_balance_score), { scoreValue: metrics.load_balance_score })}
+      ${metricCard("Team compatibility", formatPercent(metrics.team_compatibility), { scoreValue: metrics.team_compatibility })}
     </section>
 
     <h2>Project Overview</h2>
@@ -290,7 +320,7 @@ const buildReportDownloadHtml = (report) => {
 
     <h2>Work-Style Compatibility</h2>
     <div class="compatibility-panel">
-      <strong>${escapeHtml(formatPercent(workStyle.team_compatibility_score))} team compatibility</strong>
+      <strong>${escapeHtml(workStyle.interpretation || "Work-style fit")} — ${escapeHtml(formatPercent(workStyle.team_compatibility_score))}</strong>
       <p>${escapeHtml(workStyle.business_summary || "No work-style compatibility summary available.")}</p>
       <p class="muted">${escapeHtml(workStyle.management_note || "No PM action note available.")}</p>
     </div>
@@ -1083,6 +1113,63 @@ export default function ProjectsMain() {
   const reportWorkStyleProfiles = Array.isArray(reportWorkStyle.profiles)
     ? reportWorkStyle.profiles
     : [];
+  const reportKpiCards = [
+    {
+      label: "Completion",
+      value: formatPercent(reportMetrics.completion_rate),
+      tone: getReportKpiTone({
+        label: "Completion",
+        value: formatPercent(reportMetrics.completion_rate),
+        scoreValue: reportMetrics.completion_rate,
+      }),
+    },
+    {
+      label: "Tasks",
+      value: `${formatReportValue(reportMetrics.completed_tasks, 0)}/${formatReportValue(
+        reportMetrics.total_tasks,
+        0
+      )}`,
+      tone: getReportKpiTone({
+        label: "Tasks",
+        scoreValue: reportMetrics.completion_rate,
+      }),
+    },
+    {
+      label: "Late",
+      value: formatReportValue(reportMetrics.late_tasks, 0),
+      tone: getReportKpiTone({
+        label: "Late",
+        value: reportMetrics.late_tasks,
+        risk: true,
+      }),
+    },
+    {
+      label: "Skill match",
+      value: formatPercent(reportMetrics.average_skill_match),
+      tone: getReportKpiTone({
+        label: "Skill match",
+        scoreValue: reportMetrics.average_skill_match,
+      }),
+    },
+    {
+      label: "Load balance",
+      value: formatPercent(reportMetrics.load_balance_score),
+      tone: getReportKpiTone({
+        label: "Load balance",
+        scoreValue: reportMetrics.load_balance_score,
+      }),
+    },
+    {
+      label: "Compatibility",
+      value: formatPercent(reportMetrics.team_compatibility),
+      tone: getReportKpiTone({
+        label: "Compatibility",
+        scoreValue: reportMetrics.team_compatibility,
+      }),
+    },
+  ];
+  const compatibilityLabel = reportWorkStyle.interpretation || "Work-style fit";
+  const compatibilityPercent = formatPercent(reportWorkStyle.team_compatibility_score);
 
   return (
     <>
@@ -1552,7 +1639,7 @@ export default function ProjectsMain() {
             aria-labelledby="project-report-title"
           >
             <header className="ws-report-header">
-              <div>
+              <div className="ws-report-title-block">
                 <p className="ws-kicker">Project Report</p>
                 <h2 id="project-report-title">
                   {reportOverview.project_name || reportProject?.name || "Project report"}
@@ -1564,12 +1651,6 @@ export default function ProjectsMain() {
                 </p>
               </div>
               <div className="ws-report-header-actions">
-                {projectReport?.ai_model ? (
-                  <span className={`ws-report-ai-pill is-${projectReport.ai_status || "generated"}`}>
-                    {projectReport.ai_status === "fallback" ? "Fallback" : "AI"}
-                    <span>{projectReport.ai_model}</span>
-                  </span>
-                ) : null}
                 <button
                   type="button"
                   className="ws-btn ws-btn-ghost"
@@ -1612,49 +1693,31 @@ export default function ProjectsMain() {
             {projectReport ? (
               <div className="ws-report-body">
                 <section className="ws-report-summary">
+                  <span>Executive Summary</span>
                   <p>{projectReport.ai_summary || "No summary available."}</p>
                 </section>
 
+                <section className="ws-report-metrics" aria-label="Report metrics">
+                  {reportKpiCards.map((card) => (
+                    <div key={card.label} className={`ws-report-kpi-card is-${card.tone}`}>
+                      <span>{card.label}</span>
+                      <strong className={`ws-report-kpi-value is-${card.tone}`}>{card.value}</strong>
+                    </div>
+                  ))}
+                </section>
+
                 {reportTakeaways.length ? (
-                  <section className="ws-report-section">
+                  <section className="ws-report-section ws-report-section-wide">
                     <h3>Stakeholder Takeaways</h3>
                     <ul className="ws-report-takeaways">
                       {reportTakeaways.map((item, index) => (
-                        <li key={`takeaway-${index}`}>{item}</li>
+                        <li key={`takeaway-${index}`} title={String(item)}>
+                          {item}
+                        </li>
                       ))}
                     </ul>
                   </section>
                 ) : null}
-
-                <section className="ws-report-metrics" aria-label="Report metrics">
-                  <div>
-                    <span>Completion</span>
-                    <strong>{formatPercent(reportMetrics.completion_rate)}</strong>
-                  </div>
-                  <div>
-                    <span>Tasks</span>
-                    <strong>
-                      {formatReportValue(reportMetrics.completed_tasks, 0)}/
-                      {formatReportValue(reportMetrics.total_tasks, 0)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>Late</span>
-                    <strong>{formatReportValue(reportMetrics.late_tasks, 0)}</strong>
-                  </div>
-                  <div>
-                    <span>Skill match</span>
-                    <strong>{formatPercent(reportMetrics.average_skill_match)}</strong>
-                  </div>
-                  <div>
-                    <span>Load balance</span>
-                    <strong>{formatPercent(reportMetrics.load_balance_score)}</strong>
-                  </div>
-                  <div>
-                    <span>Compatibility</span>
-                    <strong>{formatPercent(reportMetrics.team_compatibility)}</strong>
-                  </div>
-                </section>
 
                 <div className="ws-report-grid">
                   <section className="ws-report-section">
@@ -1739,7 +1802,7 @@ export default function ProjectsMain() {
                   </section>
                 </div>
 
-                <section className="ws-report-section">
+                <section className="ws-report-section ws-report-section-wide">
                   <h3>Team Contribution</h3>
                   <div className="ws-report-table">
                     <div className="ws-report-table-head">
@@ -1764,7 +1827,7 @@ export default function ProjectsMain() {
                   </div>
                 </section>
 
-                <div className="ws-report-grid">
+                <div className="ws-report-grid ws-report-grid-insights">
                   <section className="ws-report-section">
                     <h3>Workload</h3>
                     {reportWorkload.load_balance_explanation ? (
@@ -1786,8 +1849,9 @@ export default function ProjectsMain() {
                   <section className="ws-report-section">
                     <h3>Work-Style Compatibility</h3>
                     <div className="ws-report-compatibility-card">
-                      <span>{reportWorkStyle.interpretation || "Work-style signal"}</span>
-                      <strong>{formatPercent(reportWorkStyle.team_compatibility_score)}</strong>
+                      <strong>
+                        {compatibilityLabel} — {compatibilityPercent}
+                      </strong>
                       <p>
                         {reportWorkStyle.business_summary ||
                           "No work-style compatibility summary is available."}
@@ -1814,15 +1878,19 @@ export default function ProjectsMain() {
                           key={`work-style-${profile.employee_id}`}
                           className="ws-report-list-row ws-report-profile-row"
                         >
-                          <span>
-                            <strong>{profile.employee_name || profile.employee_id}</strong>
+                          <span className="ws-report-profile-main">
+                            <strong className="ws-report-profile-name" title={profile.employee_name || profile.employee_id}>
+                              {profile.employee_name || profile.employee_id}
+                            </strong>
                             <small>
                               {profile.summary ||
                                 (profile.assessment_highlights || []).join(", ") ||
                                 "Assessment completed"}
                             </small>
                           </span>
-                          <strong>{profile.work_style_name || profile.work_style_type || "Profiled"}</strong>
+                          <strong className="ws-report-profile-badge">
+                            {profile.work_style_name || profile.work_style_type || "Profiled"}
+                          </strong>
                         </div>
                       ))}
                       {!reportWorkStyleProfiles.length ? (
@@ -1848,7 +1916,7 @@ export default function ProjectsMain() {
                   </section>
                 </div>
 
-                <section className="ws-report-section">
+                <section className="ws-report-section ws-report-section-wide ws-report-lessons-section">
                   <h3>Lessons Learned</h3>
                   <ul className="ws-report-lessons">
                     {reportLessons.map((lesson, index) => (

@@ -30,6 +30,15 @@ export default function PeopleView({
     return scoreToPercent(total / assignments.length);
   };
 
+  const getAverageWorkStyleFit = (assignments) => {
+    const scored = assignments
+      .map((item) => Number(item.work_style_score))
+      .filter((score) => Number.isFinite(score) && score > 0);
+    if (!scored.length) return null;
+    const total = scored.reduce((sum, score) => sum + score, 0);
+    return scoreToPercent(total / scored.length);
+  };
+
   const getRoleLabel = (member) =>
     member?.role || member?.title || member?.position || "N/A";
   const getEmail = (member) => {
@@ -62,6 +71,8 @@ export default function PeopleView({
           const workload = getWorkload(member);
           const status = getStatus(member);
           const averageMatch = getAverageMatch(assignments);
+          const workStyleFit = getAverageWorkStyleFit(assignments);
+          const workStyleLabel = member?.work_style_name || member?.work_style_type || "";
 
           return (
             <button
@@ -81,6 +92,12 @@ export default function PeopleView({
                   {member.name && getEmail(member) && (
                     <span className="tb2-member-sub">{getEmail(member)}</span>
                   )}
+                  {showPrivateMetrics && (workStyleLabel || workStyleFit !== null) ? (
+                    <span className="tb2-member-compatibility">
+                      {workStyleLabel || "Work-style fit"}
+                      {workStyleFit !== null ? ` · ${workStyleFit}%` : ""}
+                    </span>
+                  ) : null}
                 </span>
               </span>
               <span className="tb2-member-role tb2-col-role">

@@ -1,6 +1,8 @@
 import "../styles/globals.css";
 import "../styles/teamBuilderV2.css";
+import "../styles/stella.css";
 import { Inter, Manrope } from "next/font/google";
+import ChatWidget from "@/components/ChatWidget";
 import Providers from "./providers";
 
 const bodyFont = Inter({
@@ -30,9 +32,11 @@ export default function RootLayout({ children }) {
         <link rel="apple-touch-icon" href="/icon.png" />
       </head>
       <body>
-        <Providers>{children}</Providers>
+        <Providers>
+          {children}
+          <ChatWidget />
+        </Providers>
       </body>
     </html>
   );
 }
-

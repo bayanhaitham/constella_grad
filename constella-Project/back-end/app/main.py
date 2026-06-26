@@ -13,7 +13,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
 
 from app.alert_scheduler import start_alert_scheduler, stop_alert_scheduler
-from app.routes import auth, cv, dashboard, employees, projects, tasks
+from app.routes import auth, chat, cv, dashboard, employees, projects, tasks
 
 app = FastAPI(title="Constella API")
 
@@ -45,6 +45,7 @@ app.include_router(dashboard.router)
 app.include_router(projects.router)
 app.include_router(tasks.router)
 app.include_router(employees.router)
+app.include_router(chat.router, prefix="/chat", tags=["Chat"])
 
 
 @app.on_event("startup")

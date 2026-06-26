@@ -41,6 +41,41 @@ const normalizeMatchScore = (value, hasCompleteCoverage = false) => {
   return Math.max(0, Math.min(1, parsed));
 };
 
+const toPercent = (value) => {
+  const parsed = Number.parseFloat(value);
+  if (!Number.isFinite(parsed)) return null;
+  const normalized = parsed <= 1 ? parsed * 100 : parsed;
+  return Math.max(0, Math.min(100, Math.round(normalized)));
+};
+
+const calculateTeamCompatibility = (members = []) => {
+  const profiles = members
+    .map((member) => member?.work_style_scores || member?.workStyleScores || {})
+    .filter((scores) => scores && typeof scores === "object" && Object.keys(scores).length);
+
+  if (profiles.length === 0) return null;
+  if (profiles.length === 1) return 100;
+
+  const pairScores = [];
+  profiles.forEach((leftScores, index) => {
+    profiles.slice(index + 1).forEach((rightScores) => {
+      const common = Object.keys(leftScores).filter((key) =>
+        Object.prototype.hasOwnProperty.call(rightScores, key)
+      );
+      if (!common.length) return;
+      const averageGap =
+        common.reduce(
+          (sum, key) => sum + Math.abs(Number(leftScores[key]) - Number(rightScores[key])),
+          0
+        ) / common.length;
+      pairScores.push(Math.max(0, 100 - averageGap));
+    });
+  });
+
+  if (!pairScores.length) return null;
+  return Math.round(pairScores.reduce((sum, score) => sum + score, 0) / pairScores.length);
+};
+
 const normalizeTeamOutput = (teamOutput = {}, tasks = []) => {
   const taskMap = new Map((tasks || []).map((task) => [task?.name || "", task]));
   const members = (teamOutput?.team || []).map((member, index) => ({
@@ -51,6 +86,9 @@ const normalizeTeamOutput = (teamOutput = {}, tasks = []) => {
     name: member?.employee_filename || `Member ${index + 1}`,
     required_daily_hours: Number(member?.required_daily_hours || 0),
     busy_status: member?.busy_status || "Available",
+    work_style_type: member?.work_style_type || null,
+    work_style_name: member?.work_style_name || null,
+    work_style_scores: member?.work_style_scores || {},
   }));
 
   const assignments = [];
@@ -88,6 +126,7 @@ const normalizeTeamOutput = (teamOutput = {}, tasks = []) => {
         skills_match: matchedSkills,
         missing_skills: missingSkills,
         semantic_match_score: Math.min(normalizedScore, coverageScore),
+        work_style_score: normalizeMatchScore(assignment?.work_style_score),
       });
     });
   });
@@ -138,6 +177,9 @@ const serializeDraft = (draft) => {
     employee_filename: member.name,
     required_daily_hours: Number(member.required_daily_hours || 0),
     busy_status: member.busy_status || "Available",
+    work_style_type: member.work_style_type || null,
+    work_style_name: member.work_style_name || null,
+    work_style_scores: member.work_style_scores || {},
     assignments: draft.assignments
       .filter((assignment) => assignment.memberId === member.id)
       .map((assignment) => ({
@@ -147,6 +189,7 @@ const serializeDraft = (draft) => {
         skills_match: assignment.skills_match,
         missing_skills: assignment.missing_skills,
         semantic_match_score: assignment.semantic_match_score,
+        work_style_score: assignment.work_style_score || 0,
       })),
   }));
   return {
@@ -161,6 +204,8 @@ const serializeDraftForCompare = (draft) => {
   const team = draft.members.map((member) => ({
     employee_id: member.employee_id || null,
     employee_filename: member.name,
+    work_style_name: member.work_style_name || null,
+    work_style_scores: member.work_style_scores || {},
     assignments: draft.assignments
       .filter((assignment) => assignment.memberId === member.id)
       .map((assignment) => ({
@@ -170,6 +215,7 @@ const serializeDraftForCompare = (draft) => {
         skills_match: assignment.skills_match,
         missing_skills: assignment.missing_skills,
         semantic_match_score: assignment.semantic_match_score,
+        work_style_score: assignment.work_style_score || 0,
       })),
   }));
   return {
@@ -723,6 +769,7 @@ export default function TeamBuilderModal({
 
   const memberCount = draft?.members?.length || 0;
   const unassignedCount = draft?.unassigned?.length || 0;
+  const teamCompatibility = calculateTeamCompatibility(draft?.members || []);
 
   const showBuildLoader = isBuilding || showLoader;
   const loaderState = !isBuilding && isLoaderExiting ? "is-exiting" : "is-entering";
@@ -815,6 +862,11 @@ export default function TeamBuilderModal({
                 <span className="tb2-chip tb2-chip-muted">
                   {unassignedCount} unassigned
                 </span>
+                {teamCompatibility !== null ? (
+                  <span className="tb2-chip tb2-chip-compatibility">
+                    Compatibility {teamCompatibility}%
+                  </span>
+                ) : null}
               </div>
               <div className="tb2-head-actions">
                 {!readOnly ? (

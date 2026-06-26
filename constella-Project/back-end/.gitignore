@@ -12,6 +12,7 @@ __pycache__/
 
 # local databases
 *.sqlite3
+.chroma/
 
 # logs
 *.log

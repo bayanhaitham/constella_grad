@@ -129,6 +129,12 @@ body.tb2-modal-open {
   color: var(--tb2-muted);
 }
 
+.tb2-chip-compatibility {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.36);
+  color: rgba(187, 247, 208, 0.95);
+}
+
 .tb2-head-actions {
   display: flex;
   align-items: center;
@@ -532,6 +538,22 @@ body.tb2-modal-open {
 .tb2-member-sub {
   font-size: 11px;
   color: var(--tb2-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tb2-member-compatibility {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 197, 94, 0.26);
+  background: rgba(34, 197, 94, 0.1);
+  color: rgba(187, 247, 208, 0.92);
+  font-size: 11px;
+  line-height: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

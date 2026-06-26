@@ -17,6 +17,7 @@ import {
   ChevronRight,
   FileText,
   Bell,
+  Bot,
   HelpCircle,
   ListChecks,
 } from "lucide-react";
@@ -25,6 +26,7 @@ const navigationItems = [
   { id: "dashboard", name: "Dashboard", icon: Home, href: "/dashboard" },
   { id: "projects", name: "Projects", icon: FileText, href: "/projects" },
   { id: "tasks", name: "Tasks", icon: ListChecks, href: "/tasks" },
+  { id: "stella", name: "Stella AI", icon: Bot, href: "/stella" },
   { id: "notifications", name: "Notifications", icon: Bell, href: "/notifications" },
   { id: "profile", name: "Profile", icon: User, href: "/profile" },
   { id: "settings", name: "Settings", icon: Settings, href: "/settings" },
