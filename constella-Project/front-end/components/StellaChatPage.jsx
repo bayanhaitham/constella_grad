@@ -1,13 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Bot, RotateCcw, Send, Sparkles } from "lucide-react";
 
 import { apiClient } from "@/lib/apiClient";
+import { USER_ROLES } from "@/lib/auth";
+import { useSessionUser } from "@/lib/auth-client";
 
 const MAX_MESSAGE_LENGTH = 500;
 
-const STARTERS = [
+const PM_STARTERS = [
   "Show me active projects and their status",
   "Which tasks are blocked or overdue?",
   "List employees with their workload",
@@ -115,12 +118,16 @@ const renderMarkdown = (text) => {
 };
 
 export default function StellaChatPage() {
+  const router = useRouter();
+  const { user, isLoading: isUserLoading } = useSessionUser({ requireAuth: true });
+  const isProjectManager = user?.role === USER_ROLES.PROJECT_MANAGER;
+  const starters = PM_STARTERS;
   const [sessionId, setSessionId] = useState("");
   const [messages, setMessages] = useState([
     {
       role: "assistant",
       content:
-        "Hi, I am Stella. Ask me about projects, tasks, employees, alerts, workload, skills, or past decisions.",
+        "Hi, I am Tella. Ask me about your tasks, alerts, project work, or team operations.",
     },
   ]);
   const [input, setInput] = useState("");
@@ -134,11 +141,24 @@ export default function StellaChatPage() {
   }, []);
 
   useEffect(() => {
+    if (!isUserLoading && user && !isProjectManager) {
+      router.replace("/dashboard");
+    }
+  }, [isProjectManager, isUserLoading, router, user]);
+
+  useEffect(() => {
     if (!scrollRef.current) return;
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [messages, loading]);
 
   const remaining = useMemo(() => MAX_MESSAGE_LENGTH - input.length, [input.length]);
+  const placeholder = isProjectManager
+    ? "Ask Tella about active projects, blocked tasks, employee workload, missing skills..."
+    : "";
+
+  if (isUserLoading || !isProjectManager) {
+    return null;
+  }
 
   const sendMessage = async (overrideText) => {
     const text = String(overrideText ?? input).trim();
@@ -175,7 +195,7 @@ export default function StellaChatPage() {
         ...nextMessages,
         {
           role: "assistant",
-          content: error?.message || "Stella AI is unavailable right now.",
+          content: error?.message || "Tella is unavailable right now.",
           tone: "error",
         },
       ]);
@@ -217,11 +237,11 @@ export default function StellaChatPage() {
         <div>
           <p className="stella-page__eyebrow">
             <Sparkles size={15} />
-            Stella AI workspace
+            Tella workspace
           </p>
           <h1>Ask operational questions and get answers from Constella data.</h1>
           <p>
-            Stella can read project, task, employee, skill, alert, and decision data using protected backend tools.
+            Tella can read project, task, employee, skill, alert, and decision data using protected backend tools.
           </p>
         </div>
         <button type="button" className="stella-page__reset" onClick={resetChat}>
@@ -237,14 +257,14 @@ export default function StellaChatPage() {
               <Bot size={28} />
             </div>
             <div>
-              <h2>Stella AI</h2>
+              <h2>Tella</h2>
               <p>Project intelligence assistant</p>
             </div>
           </div>
 
           <div className="stella-page__starter-list">
             <span>Try asking</span>
-            {STARTERS.map((starter) => (
+            {starters.map((starter) => (
               <button
                 key={starter}
                 type="button"
@@ -254,11 +274,6 @@ export default function StellaChatPage() {
                 {starter}
               </button>
             ))}
-          </div>
-
-          <div className="stella-page__guardrail">
-            <strong>Protected data access</strong>
-            <p>SQL tools are read-only and messages are limited to 500 characters.</p>
           </div>
         </aside>
 
@@ -272,7 +287,7 @@ export default function StellaChatPage() {
                 }`}
               >
                 <div className="stella-page__message-label">
-                  {message.role === "user" ? "You" : "Stella"}
+                  {message.role === "user" ? "You" : "Tella"}
                 </div>
                 <div
                   className="stella-page__bubble"
@@ -283,7 +298,7 @@ export default function StellaChatPage() {
 
             {loading ? (
               <article className="stella-page__message stella-page__message--assistant">
-                <div className="stella-page__message-label">Stella</div>
+                <div className="stella-page__message-label">Tella</div>
                 <div className="stella-page__bubble stella-page__typing">
                   <span />
                   <span />
@@ -308,7 +323,7 @@ export default function StellaChatPage() {
               onKeyDown={onKeyDown}
               maxLength={MAX_MESSAGE_LENGTH}
               rows={2}
-              placeholder="Ask Stella about active projects, blocked tasks, employee workload, missing skills..."
+              placeholder={placeholder}
             />
             <div className="stella-page__composer-actions">
               <span>{remaining} characters left</span>

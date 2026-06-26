@@ -226,7 +226,7 @@ def calculate_employee_workload_details(
         if "status" in project_columns:
             project_filters.append(
                 "COALESCE(LOWER(p.status::text), '') NOT IN "
-                "('completed', 'complete', 'done', 'closed')"
+                "('archived', 'completed', 'complete', 'done', 'closed')"
             )
         if "closed_at" in project_columns:
             project_filters.append("p.closed_at IS NULL")

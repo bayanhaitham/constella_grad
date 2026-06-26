@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   CheckCircle2,
   ChevronRight,
   Download,
@@ -10,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -436,13 +436,16 @@ const mapDbProjectToCard = (project) => {
         ? Math.round((completedTasks / totalTasks) * 100)
         : 0;
   const rawStatus = String(project?.status || "").toLowerCase();
+  const isArchived = rawStatus === "archived";
   const isFinished = ["completed", "complete", "done", "closed"].includes(rawStatus);
   return {
     id: project.project_id,
     dbId: project.project_id,
     name: project.name,
     description: project.description || "",
-    status: isFinished
+    status: isArchived
+      ? "Archived"
+      : isFinished
       ? rawStatus === "closed"
         ? "Closed"
         : "Completed"
@@ -465,6 +468,7 @@ const mapDbProjectToCard = (project) => {
     lateTasks: toNumber(project?.late_tasks, 0),
     onTimeTasks: toNumber(project?.on_time_tasks, Math.max(0, totalTasks - toNumber(project?.late_tasks, 0))),
     durationDays: project?.days_from_start_to_completion ?? null,
+    isArchived,
     isFinished,
     hasTasks: derivedHasTasks,
     hasTeam: derivedHasTeam,
@@ -497,10 +501,15 @@ export default function ProjectsMain() {
   const [closeProjectId, setCloseProjectId] = useState(null);
   const [closeSummary, setCloseSummary] = useState("");
   const [isClosingProject, setIsClosingProject] = useState(false);
-  const [deleteProjectId, setDeleteProjectId] = useState(null);
-  const [isDeletingProject, setIsDeletingProject] = useState(false);
+  const [archiveProjectId, setArchiveProjectId] = useState(null);
+  const [isArchivingProject, setIsArchivingProject] = useState(false);
   const [reopeningProjectId, setReopeningProjectId] = useState(null);
+  const [restoringProjectId, setRestoringProjectId] = useState(null);
   const [showCompletedProjects, setShowCompletedProjects] = useState(true);
+  const [showArchivedProjects, setShowArchivedProjects] = useState(true);
+  const [archivedProjects, setArchivedProjects] = useState([]);
+  const [isArchivedLoading, setIsArchivedLoading] = useState(false);
+  const [dismissedArchivePromptId, setDismissedArchivePromptId] = useState(null);
   const [activeReportProjectId, setActiveReportProjectId] = useState(null);
   const [projectReport, setProjectReport] = useState(null);
   const [isReportLoading, setIsReportLoading] = useState(false);
@@ -512,6 +521,23 @@ export default function ProjectsMain() {
   const loadingTimeoutRef = useRef(null);
   const handledQueryRef = useRef("");
   const isManager = canManageProjects(user);
+
+  const loadArchivedProjects = useCallback(async () => {
+    if (!isManager) {
+      setArchivedProjects([]);
+      return;
+    }
+    setIsArchivedLoading(true);
+    try {
+      const data = await apiClient("/projects/archived", { method: "GET" });
+      const items = Array.isArray(data?.projects) ? data.projects : [];
+      setArchivedProjects(items.map(mapDbProjectToCard));
+    } catch (err) {
+      setActionError(err?.message || "Unable to load archived projects.");
+    } finally {
+      setIsArchivedLoading(false);
+    }
+  }, [isManager]);
 
   const blockManagerAction = (message) => {
     setActionError(message || "Only project managers can perform this action.");
@@ -586,6 +612,11 @@ export default function ProjectsMain() {
     };
   }, [user]);
 
+  useEffect(() => {
+    if (!user || !isManager) return;
+    loadArchivedProjects();
+  }, [isManager, loadArchivedProjects, user]);
+
   const handleAnalysisComplete = (payload) => {
     if (!isManager) {
       blockManagerAction();
@@ -620,14 +651,19 @@ export default function ProjectsMain() {
     (project) => project.id === activeTeamProjectId
   );
   const closeProject = projects.find((project) => project.id === closeProjectId);
-  const deleteProject = projects.find((project) => project.id === deleteProjectId);
-  const reportProject = projects.find((project) => project.id === activeReportProjectId);
-  const activeProjects = projects.filter((project) => !project.isFinished);
-  const completedProjects = projects.filter((project) => project.isFinished);
+  const archiveProject = projects.find((project) => project.id === archiveProjectId);
+  const allProjectCards = useMemo(
+    () => [...projects, ...archivedProjects],
+    [archivedProjects, projects]
+  );
+  const reportProject = allProjectCards.find((project) => project.id === activeReportProjectId);
+  const activeProjects = projects.filter((project) => !project.isFinished && !project.isArchived);
+  const completedProjects = projects.filter((project) => project.isFinished && !project.isArchived);
   const queryProjectId = searchParams?.get("projectId") || "";
   const queryTaskId = searchParams?.get("taskId") || "";
   const queryPanel = searchParams?.get("panel") || "";
   const queryCloseProject = searchParams?.get("closeProject") || "";
+  const queryReportProject = searchParams?.get("reportProject") || "";
 
   const refreshProjectById = async (projectId) => {
     const target = projects.find((project) => project.id === projectId);
@@ -687,7 +723,7 @@ export default function ProjectsMain() {
   };
 
   const handleOpenReport = async (projectId) => {
-    const target = projects.find((project) => project.id === projectId);
+    const target = allProjectCards.find((project) => project.id === projectId);
     if (!target?.dbId) {
       setActionError("Save the project before generating a report.");
       return;
@@ -794,6 +830,21 @@ export default function ProjectsMain() {
     setIsPlannerOpen(true);
     refreshProjectById(target.id);
   }, [isLoading, projects, queryCloseProject, queryPanel, queryProjectId, queryTaskId]);
+
+  useEffect(() => {
+    if (isLoading || !queryReportProject) return;
+    const target = allProjectCards.find(
+      (project) =>
+        String(project.dbId || project.id) === String(queryReportProject) ||
+        String(project.id) === String(queryReportProject)
+    );
+    if (!target) return;
+    const queryKey = `report:${queryReportProject}`;
+    if (handledQueryRef.current === queryKey) return;
+    handledQueryRef.current = queryKey;
+    handleOpenReport(target.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allProjectCards, isLoading, queryReportProject]);
 
   const handleOpenPlanner = (projectId) => {
     setFocusedTaskId(null);
@@ -1029,6 +1080,7 @@ export default function ProjectsMain() {
         setActiveReportProjectId(closeProject.id);
         setProjectReport(data.report);
         setReportError("");
+        setDismissedArchivePromptId(null);
       }
     } catch (err) {
       setActionError(err?.message || "Unable to close project.");
@@ -1072,21 +1124,51 @@ export default function ProjectsMain() {
     }
   };
 
-  const handleDeleteProject = async () => {
-    if (!isManager || !deleteProject?.dbId) {
+  const handleArchiveProject = async (projectId = archiveProject?.id) => {
+    const target = allProjectCards.find((project) => project.id === projectId);
+    if (!isManager || !target?.dbId) {
       blockManagerAction();
       return;
     }
-    setIsDeletingProject(true);
+    setIsArchivingProject(true);
     setActionError("");
     try {
-      await apiClient(`/projects/${deleteProject.dbId}`, { method: "DELETE" });
-      setProjects((prev) => prev.filter((project) => project.id !== deleteProject.id));
-      setDeleteProjectId(null);
+      await apiClient(`/projects/${target.dbId}/archive`, { method: "PUT" });
+      setProjects((prev) => prev.filter((project) => project.id !== target.id));
+      setArchiveProjectId(null);
+      setDismissedArchivePromptId(target.id);
+      await loadArchivedProjects();
     } catch (err) {
-      setActionError(err?.message || "Unable to delete project.");
+      setActionError(err?.message || "Unable to archive project.");
     } finally {
-      setIsDeletingProject(false);
+      setIsArchivingProject(false);
+    }
+  };
+
+  const handleRestoreProject = async (projectId) => {
+    if (!isManager) {
+      blockManagerAction();
+      return;
+    }
+    const target = archivedProjects.find((project) => project.id === projectId);
+    if (!target?.dbId) return;
+    setRestoringProjectId(projectId);
+    setActionError("");
+    try {
+      await apiClient(`/projects/${target.dbId}/unarchive`, { method: "PUT" });
+      const restored = await apiClient(`/projects/${target.dbId}`, { method: "GET" });
+      setArchivedProjects((prev) => prev.filter((project) => project.id !== projectId));
+      if (restored?.project_id) {
+        const restoredCard = mapDbProjectToCard(restored);
+        setProjects((prev) => [
+          restoredCard,
+          ...prev.filter((project) => project.id !== restoredCard.id),
+        ]);
+      }
+    } catch (err) {
+      setActionError(err?.message || "Unable to restore project.");
+    } finally {
+      setRestoringProjectId(null);
     }
   };
 
@@ -1170,6 +1252,12 @@ export default function ProjectsMain() {
   ];
   const compatibilityLabel = reportWorkStyle.interpretation || "Work-style fit";
   const compatibilityPercent = formatPercent(reportWorkStyle.team_compatibility_score);
+  const showReportArchivePrompt =
+    isManager &&
+    Boolean(projectReport) &&
+    Boolean(reportProject?.isFinished) &&
+    !reportProject?.isArchived &&
+    dismissedArchivePromptId !== reportProject?.id;
 
   return (
     <>
@@ -1403,16 +1491,16 @@ export default function ProjectsMain() {
                     {isManager ? (
                       <button
                         type="button"
-                        className="ws-btn ws-project-action-btn is-danger"
+                        className="ws-btn ws-btn-ghost ws-project-action-btn"
                         onClick={(event) => {
                           event.stopPropagation();
-                          setDeleteProjectId(project.id);
+                          setArchiveProjectId(project.id);
                         }}
                         onKeyDown={(event) => event.stopPropagation()}
-                        title="Permanently delete project"
+                        title="Archive project"
                       >
-                        <Trash2 size={16} />
-                        Delete
+                        <Archive size={16} />
+                        Archive
                       </button>
                     ) : null}
                   </div>
@@ -1492,17 +1580,99 @@ export default function ProjectsMain() {
                       {isManager ? (
                         <button
                           type="button"
-                          className="ws-btn ws-project-action-btn is-danger"
-                          onClick={() => setDeleteProjectId(project.id)}
+                          className="ws-btn ws-btn-ghost ws-project-action-btn"
+                          onClick={() => setArchiveProjectId(project.id)}
                         >
-                          <Trash2 size={16} />
-                          Delete
+                          <Archive size={16} />
+                          Archive
                         </button>
                       ) : null}
                     </div>
                   </article>
                 ))}
               </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {isManager ? (
+          <section className="ws-panel ws-archived-projects">
+            <div className="ws-panel-head">
+              <div>
+                <h2>Archived Projects</h2>
+                <p>Historical projects are hidden from active dashboards but kept for reports and analytics.</p>
+              </div>
+              <button
+                type="button"
+                className="ws-btn ws-btn-ghost"
+                onClick={() => setShowArchivedProjects((value) => !value)}
+              >
+                {showArchivedProjects ? "Hide" : "Show"} archived
+              </button>
+            </div>
+            {showArchivedProjects ? (
+              isArchivedLoading ? (
+                <div className="ws-empty">Loading archived projects...</div>
+              ) : archivedProjects.length ? (
+                <div className="ws-card-grid">
+                  {archivedProjects.map((project) => (
+                    <article
+                      key={`archived-${project.id}`}
+                      className="ws-project-card ws-project-card-completed"
+                    >
+                      <div className="ws-card-head">
+                        <span className="ws-pill ws-pill-completed">
+                          <Archive size={14} />
+                          Archived
+                        </span>
+                        <span className="ws-date">
+                          {formatDateLabel(project.endDate || project.closedAt || project.completedAt)}
+                        </span>
+                      </div>
+                      <h3>{project.name}</h3>
+                      <p className="ws-completed-meta">
+                        {project.completedTasks} of {project.totalTasks} tasks completed
+                      </p>
+                      <div className="ws-progress">
+                        <div className="ws-dots">
+                          {progressDots.map((_, idx) => (
+                            <span
+                              key={`${project.id}-archived-${idx}`}
+                              className={
+                                idx < Math.round(project.progress / 10)
+                                  ? "ws-dot is-active"
+                                  : "ws-dot"
+                              }
+                            />
+                          ))}
+                        </div>
+                        <span>{project.progress}%</span>
+                      </div>
+                      <div className="ws-project-actions">
+                        <button
+                          type="button"
+                          className="ws-btn ws-btn-ghost ws-project-action-btn"
+                          onClick={() => handleOpenReport(project.id)}
+                        >
+                          <FileText size={16} />
+                          View Report
+                        </button>
+                        <button
+                          type="button"
+                          className="ws-btn ws-btn-ghost ws-project-action-btn"
+                          onClick={() => handleRestoreProject(project.id)}
+                          disabled={restoringProjectId === project.id}
+                        >
+                          <RotateCcw size={16} />
+                          {restoringProjectId === project.id ? "Restoring..." : "Restore"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="ws-empty">No archived projects yet.</div>
+              )
             ) : null}
           </section>
         ) : null}
@@ -1590,21 +1760,22 @@ export default function ProjectsMain() {
           </section>
         </div>
       ) : null}
-      {deleteProject ? (
+      {archiveProject ? (
         <div className="ws-modal-backdrop is-open" role="presentation">
           <section
-            className="ws-close-project-modal ws-delete-project-modal"
+            className="ws-close-project-modal"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="delete-project-title"
+            aria-labelledby="archive-project-title"
           >
             <div className="ws-panel-head">
               <div>
-                <p className="ws-kicker">Permanent deletion</p>
-                <h2 id="delete-project-title">Delete {deleteProject.name}?</h2>
+                <p className="ws-kicker">Archive Project</p>
+                <h2 id="archive-project-title">Archive {archiveProject.name}?</h2>
                 <p>
-                  This permanently deletes the project, its tasks, assignments,
-                  alerts, progress, and timeline data. This cannot be undone.
+                  This will remove the project from your active dashboard.
+                  Historical data will be preserved in the Data Warehouse for
+                  reports and analytics.
                 </p>
               </div>
             </div>
@@ -1612,19 +1783,19 @@ export default function ProjectsMain() {
               <button
                 type="button"
                 className="ws-btn ws-btn-ghost"
-                onClick={() => setDeleteProjectId(null)}
-                disabled={isDeletingProject}
+                onClick={() => setArchiveProjectId(null)}
+                disabled={isArchivingProject}
               >
                 Cancel
               </button>
               <button
                 type="button"
-                className="ws-btn ws-project-action-btn is-danger"
-                onClick={handleDeleteProject}
-                disabled={isDeletingProject}
+                className="ws-btn ws-btn-primary"
+                onClick={() => handleArchiveProject(archiveProject.id)}
+                disabled={isArchivingProject}
               >
-                <Trash2 size={16} />
-                {isDeletingProject ? "Deleting..." : "Delete permanently"}
+                <Archive size={16} />
+                {isArchivingProject ? "Archiving..." : "Archive Project"}
               </button>
             </div>
           </section>
@@ -1692,6 +1863,33 @@ export default function ProjectsMain() {
 
             {projectReport ? (
               <div className="ws-report-body">
+                {showReportArchivePrompt ? (
+                  <section className="ws-report-archive-prompt">
+                    <div>
+                      <strong>This project is complete.</strong>
+                      <p>Would you like to archive it from your active dashboard?</p>
+                    </div>
+                    <div className="ws-report-archive-actions">
+                      <button
+                        type="button"
+                        className="ws-btn ws-btn-ghost"
+                        onClick={() => setDismissedArchivePromptId(reportProject.id)}
+                        disabled={isArchivingProject}
+                      >
+                        Not now
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-btn ws-btn-primary"
+                        onClick={() => handleArchiveProject(reportProject.id)}
+                        disabled={isArchivingProject}
+                      >
+                        <Archive size={16} />
+                        {isArchivingProject ? "Archiving..." : "Archive"}
+                      </button>
+                    </div>
+                  </section>
+                ) : null}
                 <section className="ws-report-summary">
                   <span>Executive Summary</span>
                   <p>{projectReport.ai_summary || "No summary available."}</p>

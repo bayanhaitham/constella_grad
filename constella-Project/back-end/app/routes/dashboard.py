@@ -23,7 +23,7 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 COMPLETED_STATUSES = {"completed", "complete", "done", "closed"}
 BLOCKED_STATUSES = {"blocked"}
 DELAYED_STATUSES = {"delayed", "delay"}
-ACTIVE_PROJECT_EXCLUDED = {"completed", "complete", "done", "closed", "cancelled"}
+ACTIVE_PROJECT_EXCLUDED = {"completed", "complete", "done", "closed", "archived", "cancelled"}
 
 
 def _today() -> date:
@@ -164,6 +164,7 @@ def _load_manager_projects(cur, manager_id: str) -> List[Dict[str, Any]]:
         SELECT {", ".join(select_cols)}
         FROM project
         WHERE manager_id::text = %s
+          AND COALESCE(LOWER(status::text), '') NOT IN ('archived')
         ORDER BY project_id DESC
         """,
         (manager_id,),
@@ -224,7 +225,8 @@ def _load_employee_projects(cur, employee_id: str) -> List[Dict[str, Any]]:
         SELECT DISTINCT {", ".join(select_cols)}
         FROM project p
         {joins}
-        WHERE {" OR ".join(filters)}
+        WHERE ({" OR ".join(filters)})
+          AND COALESCE(LOWER(p.status::text), '') NOT IN ('archived', 'completed', 'complete', 'done', 'closed')
         ORDER BY p.project_id DESC
         """,
         params,
@@ -304,7 +306,8 @@ def _load_employee_tasks(cur, employee_id: str) -> List[Dict[str, Any]]:
         FROM task t
         JOIN project p ON p.project_id = t.project_id
         {join_assignment}
-        WHERE {" OR ".join(filters)}
+        WHERE ({" OR ".join(filters)})
+          AND COALESCE(LOWER(p.status::text), '') NOT IN ('archived', 'completed', 'complete', 'done', 'closed')
         ORDER BY t.deadline NULLS LAST, t.task_id DESC
         """,
         params,
@@ -1034,18 +1037,30 @@ def _load_dw_alerts_and_indicators(
 
 def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
     projects = _load_dw_manager_projects(cur, manager_id)
-    project_keys = [int(project["project_key"]) for project in projects]
-    tasks = _load_dw_task_progress(cur, project_keys)
-    team_capacity = _load_dw_team_capacity(cur, project_keys)
+    completed_statuses = {"completed", "complete", "done", "closed"}
+    active_projects = [project for project in projects if _is_open_project(project)]
+    completed_projects_source = [
+        project
+        for project in projects
+        if _status_key(project.get("status")) in completed_statuses
+    ]
+    active_project_keys = [int(project["project_key"]) for project in active_projects]
+    completed_project_keys = [int(project["project_key"]) for project in completed_projects_source]
+    tasks = _load_dw_task_progress(cur, active_project_keys)
+    completed_tasks = _load_dw_task_progress(cur, completed_project_keys)
+    team_capacity = _load_dw_team_capacity(cur, active_project_keys)
     _attach_dw_workload_tasks(team_capacity, tasks)
     _attach_live_employee_workload(cur, team_capacity)
-    skill_gaps = _load_dw_skill_gaps(cur, project_keys)
-    most_available_skills = _load_dw_available_skills(cur, project_keys)
-    warehouse_alerts, monitoring_indicators = _load_dw_alerts_and_indicators(cur, project_keys)
+    skill_gaps = _load_dw_skill_gaps(cur, active_project_keys)
+    most_available_skills = _load_dw_available_skills(cur, active_project_keys)
+    warehouse_alerts, monitoring_indicators = _load_dw_alerts_and_indicators(cur, active_project_keys)
 
     tasks_by_project: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     for task in tasks:
         tasks_by_project[int(task["project_key"])].append(task)
+    completed_tasks_by_project: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for task in completed_tasks:
+        completed_tasks_by_project[int(task["project_key"])].append(task)
     alerts_by_project: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     for alert in warehouse_alerts:
         alerts_by_project[int(alert["project_key"])].append(alert)
@@ -1053,11 +1068,6 @@ def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
     for indicator in monitoring_indicators:
         indicators_by_project[int(indicator["project_key"])].append(indicator)
 
-    completed_statuses = {"completed", "complete", "done", "closed"}
-    active_projects = [project for project in projects if _is_open_project(project)]
-    completed_projects_source = [
-        project for project in projects if _status_key(project.get("status")) in completed_statuses
-    ]
     overdue_tasks = [
         task
         for task in tasks
@@ -1134,7 +1144,7 @@ def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
     )
     completed_projects = []
     for project in completed_projects_source:
-        project_tasks = tasks_by_project.get(int(project["project_key"]), [])
+        project_tasks = completed_tasks_by_project.get(int(project["project_key"]), [])
         completed_count = sum(
             1
             for task in project_tasks

@@ -735,7 +735,10 @@ def list_tasks(
             raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
 
         joins = ["JOIN project p ON p.project_id = t.project_id"]
-        where = ["t.project_id = ANY(%s)"]
+        where = [
+            "t.project_id = ANY(%s)",
+            "COALESCE(LOWER(p.status::text), '') NOT IN ('archived', 'completed', 'complete', 'done', 'closed')",
+        ]
         params: List[Any] = [sorted(selected_project_ids)]
 
         if not is_project_manager(employee):

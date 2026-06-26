@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { MessageCircle, RotateCcw, Send, X } from "lucide-react";
 
 import { apiClient } from "@/lib/apiClient";
+import { USER_ROLES } from "@/lib/auth";
+import { useSessionUser } from "@/lib/auth-client";
 
 const MAX_MESSAGE_LENGTH = 500;
 
@@ -110,6 +112,7 @@ const renderMarkdown = (text) => {
 
 export default function ChatWidget() {
   const pathname = usePathname();
+  const { user } = useSessionUser();
   const [available, setAvailable] = useState(false);
   const [open, setOpen] = useState(false);
   const [sessionId, setSessionId] = useState("");
@@ -182,7 +185,7 @@ export default function ChatWidget() {
         ...nextMessages,
         {
           role: "assistant",
-          content: error?.message || "Stella AI is unavailable right now.",
+          content: error?.message || "Tella is unavailable right now.",
           tone: "error",
         },
       ]);
@@ -211,7 +214,7 @@ export default function ChatWidget() {
     }
   };
 
-  if (!available || pathname?.startsWith("/stella")) return null;
+  if (!available || user?.role !== USER_ROLES.PROJECT_MANAGER || pathname?.startsWith("/stella")) return null;
 
   return (
     <div className={`stella-chat ${open ? "stella-chat--open" : ""}`}>
@@ -219,7 +222,7 @@ export default function ChatWidget() {
         type="button"
         className="stella-chat__launcher"
         onClick={() => setOpen((value) => !value)}
-        aria-label={open ? "Close Stella AI" : "Open Stella AI"}
+        aria-label={open ? "Close Tella" : "Open Tella"}
       >
         {open ? <X size={22} /> : <MessageCircle size={24} />}
       </button>
@@ -228,7 +231,7 @@ export default function ChatWidget() {
         <header className="stella-chat__header">
           <div>
             <p className="stella-chat__eyebrow">Constella assistant</p>
-            <h2>Stella AI</h2>
+            <h2>Tella</h2>
           </div>
           <div className="stella-chat__actions">
             <button type="button" onClick={resetChat} aria-label="Reset chat">
@@ -243,7 +246,7 @@ export default function ChatWidget() {
         <div ref={scrollRef} className="stella-chat__messages">
           {messages.length === 0 ? (
             <div className="stella-chat__empty">
-              <strong>Stella AI</strong>
+              <strong>Tella</strong>
               <span>Ask a project question.</span>
             </div>
           ) : (
@@ -264,7 +267,7 @@ export default function ChatWidget() {
 
           {loading ? (
             <article className="stella-chat__message stella-chat__message--assistant">
-              <div className="stella-chat__bubble stella-chat__typing" aria-label="Stella AI is typing">
+              <div className="stella-chat__bubble stella-chat__typing" aria-label="Tella is typing">
                 <span />
                 <span />
                 <span />
@@ -280,7 +283,7 @@ export default function ChatWidget() {
               value={input}
               onChange={(event) => setInput(event.target.value.slice(0, MAX_MESSAGE_LENGTH))}
               onKeyDown={onKeyDown}
-              placeholder="Message Stella..."
+              placeholder="Message Tella..."
               rows={1}
               maxLength={MAX_MESSAGE_LENGTH}
             />

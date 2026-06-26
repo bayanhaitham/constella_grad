@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -14,6 +16,44 @@ READONLY_DENY_RE = re.compile(
     r"\b(insert|update|delete|drop|alter|truncate|merge|grant|revoke|call|execute|copy|vacuum)\b",
     re.IGNORECASE,
 )
+
+
+@dataclass(frozen=True)
+class ChatAccessContext:
+    employee_id: str
+    role: str
+    is_project_manager: bool = False
+
+SQL_STRING_FILTER_RE = re.compile(
+    r"(?P<prefix>\b(?:(?P<alias>[a-zA-Z_][\w]*)\.)?"
+    r"(?P<column>employee_name|full_name|project_name|task_name|skill_name|required_skill|email|name|status)\b"
+    r"\s*(?:=|ILIKE|LIKE)\s*)'(?P<value>(?:''|[^'])*)'",
+    re.IGNORECASE,
+)
+
+SQL_TABLE_REF_RE = re.compile(
+    r"\b(?:from|join)\s+(?:public\.)?"
+    r"(?P<table>employee_skill_master|task_skill_master|assignment_match_master|vw_task_master|"
+    r"employee_task|employee_skill|employee|project|task|skill|alert)\b"
+    r"(?:\s+(?:as\s+)?(?P<alias>[a-zA-Z_][\w]*))?",
+    re.IGNORECASE,
+)
+
+SQL_ALIAS_KEYWORDS = {
+    "on",
+    "where",
+    "join",
+    "left",
+    "right",
+    "inner",
+    "outer",
+    "full",
+    "cross",
+    "group",
+    "order",
+    "limit",
+    "union",
+}
 
 
 PM_SCHEMA = """
@@ -32,7 +72,7 @@ Useful tables:
 Virtual query helpers available inside mcp_query:
 - employee_skill_master(employee_id, employee_name, email, role, skill_name, years_experience, skill_level)
 - task_skill_master(task_id, task_name, project_id, project_name, required_skill)
-- assignment_match_master(project_id, task_id, task_name, employee_id, employee_name, skills_match, missing_skills, semantic_match_score)
+- assignment_match_master(project_id, project_name, task_id, task_name, employee_id, employee_name, skills_match, missing_skills, semantic_match_score)
 - vw_task_master(task_id, task_name, status, priority, deadline, estimated_hours, start_day, duration_days, project_id, project_name, required_skills, assigned_employees)
 
 Use employee_skill_master for employee capability questions like "who knows Python".
@@ -72,6 +112,276 @@ def _validate_readonly_sql(query: str) -> str:
     if ";" in sql:
         raise ValueError("Multiple SQL statements are not allowed.")
     return sql
+
+
+def _normalize_generated_sql(sql: str) -> str:
+    """Route generated SQL through compatibility CTEs instead of raw tables."""
+    replacements = {
+        "employee_task": "employee_task",
+        "employee_skill": "employee_skill",
+        "project": "project",
+        "task": "task",
+        "employee": "employee",
+    }
+    normalized = sql
+    for table_name, replacement in replacements.items():
+        normalized = re.sub(
+            rf"\bpublic\.{table_name}\b",
+            replacement,
+            normalized,
+            flags=re.IGNORECASE,
+        )
+    return normalized
+
+
+def _normalize_lookup_text(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def _sql_alias_map(sql: str) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for match in SQL_TABLE_REF_RE.finditer(sql):
+        table = match.group("table").lower()
+        alias = (match.group("alias") or "").lower()
+        aliases[table] = table
+        if alias and alias not in SQL_ALIAS_KEYWORDS:
+            aliases[alias] = table
+    return aliases
+
+
+def _record_kind_for_filter(sql: str, alias: str | None, column: str) -> str | None:
+    column = column.lower()
+    alias_map = _sql_alias_map(sql)
+
+    if column == "status":
+        if alias:
+            table = alias_map.get(alias.lower())
+            if table == "project":
+                return "project_status"
+            if table == "task" or table == "vw_task_master":
+                return "task_status"
+            if table == "alert":
+                return "alert_status"
+        present = {table for table in alias_map.values() if table in {"project", "task", "vw_task_master", "alert"}}
+        return f"{next(iter(present))}_status" if len(present) == 1 else None
+
+    if column == "email":
+        return "employee_email"
+    if column in {"employee_name", "full_name"}:
+        return "employee"
+    if column == "project_name":
+        return "project"
+    if column == "task_name":
+        return "task"
+    if column in {"skill_name", "required_skill"}:
+        return "skill"
+
+    if column != "name":
+        return None
+
+    if alias:
+        table = alias_map.get(alias.lower())
+        if table == "employee":
+            return "employee"
+        if table == "project":
+            return "project"
+        if table == "task":
+            return "task"
+        if table == "skill":
+            return "skill"
+
+    present = {table for table in alias_map.values() if table in {"employee", "project", "task", "skill"}}
+    return next(iter(present)) if len(present) == 1 else None
+
+
+def _candidate_values_sql(kind: str, cte_sql: str) -> str:
+    if kind == "employee_email":
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT email::text AS value
+        FROM employee
+        WHERE email IS NOT NULL AND btrim(email::text) <> ''
+        LIMIT 1000
+        """
+    if kind == "employee":
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT employee_name::text AS value
+        FROM employee
+        WHERE employee_name IS NOT NULL AND btrim(employee_name::text) <> ''
+        LIMIT 1000
+        """
+    if kind == "project":
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT project_name::text AS value
+        FROM project
+        WHERE project_name IS NOT NULL AND btrim(project_name::text) <> ''
+        LIMIT 1000
+        """
+    if kind == "task":
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT task_name::text AS value
+        FROM task
+        WHERE task_name IS NOT NULL AND btrim(task_name::text) <> ''
+        LIMIT 1000
+        """
+    if kind == "skill":
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT value
+        FROM (
+            SELECT skill_name::text AS value
+            FROM employee_skill_master
+            WHERE skill_name IS NOT NULL AND btrim(skill_name::text) <> ''
+            UNION
+            SELECT required_skill::text AS value
+            FROM task_skill_master
+            WHERE required_skill IS NOT NULL AND btrim(required_skill::text) <> ''
+        ) candidates
+        LIMIT 1000
+        """
+    if kind == "project_status":
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT status::text AS value
+        FROM project
+        WHERE status IS NOT NULL AND btrim(status::text) <> ''
+        LIMIT 1000
+        """
+    if kind in {"task_status", "vw_task_master_status"}:
+        return f"""
+        {cte_sql}
+        SELECT DISTINCT status::text AS value
+        FROM task
+        WHERE status IS NOT NULL AND btrim(status::text) <> ''
+        LIMIT 1000
+        """
+    if kind == "alert_status":
+        return """
+        SELECT DISTINCT status::text AS value
+        FROM public.alert
+        WHERE status IS NOT NULL AND btrim(status::text) <> ''
+        LIMIT 1000
+        """
+    raise ValueError(f"Unsupported record value kind: {kind}")
+
+
+def _find_record_value(cur, cte_sql: str, kind: str, raw_value: str) -> str | None:
+    lookup_value = str(raw_value or "").replace("''", "'").strip()
+    lookup_core = lookup_value.strip("%").strip()
+    normalized_lookup = _normalize_lookup_text(lookup_core)
+    is_wildcard_lookup = lookup_value.startswith("%") or lookup_value.endswith("%")
+    if len(normalized_lookup) < 2:
+        return None
+
+    try:
+        cur.execute(_candidate_values_sql(kind, cte_sql))
+        candidates = [str(row["value"]) for row in cur.fetchall() if row.get("value")]
+    except Exception:
+        return None
+
+    normalized_candidates = [(_normalize_lookup_text(candidate), candidate) for candidate in candidates]
+
+    status_aliases = {
+        "project_status": {
+            "active": ["in progress", "open", "active", "running"],
+            "running": ["in progress", "open", "active", "running"],
+            "current": ["in progress", "open", "active", "running"],
+            "working": ["in progress", "open", "active", "running"],
+            "closed": ["closed", "completed", "done"],
+        },
+        "alert_status": {
+            "unresolved": ["open", "unresolved"],
+            "active": ["open", "unresolved"],
+            "open": ["open", "unresolved"],
+            "resolved": ["resolved", "closed"],
+        },
+    }
+    for candidate_status in status_aliases.get(kind, {}).get(normalized_lookup, []):
+        for normalized_candidate, candidate in normalized_candidates:
+            if normalized_candidate == candidate_status:
+                return candidate
+
+    if kind in {"task_status", "vw_task_master_status"} and normalized_lookup not in {
+        normalized_candidate for normalized_candidate, _candidate in normalized_candidates
+    }:
+        return None
+
+    for normalized_candidate, candidate in normalized_candidates:
+        if normalized_candidate == normalized_lookup:
+            return candidate
+
+    if is_wildcard_lookup:
+        for normalized_candidate, _candidate in normalized_candidates:
+            if len(normalized_lookup) >= 3 and normalized_lookup in normalized_candidate:
+                return None
+
+    for normalized_candidate, candidate in normalized_candidates:
+        if len(normalized_lookup) >= 3 and (
+            normalized_lookup in normalized_candidate or normalized_candidate in normalized_lookup
+        ):
+            return candidate
+
+    best_score = 0.0
+    best_candidate: str | None = None
+    for normalized_candidate, candidate in normalized_candidates:
+        score = SequenceMatcher(None, normalized_lookup, normalized_candidate).ratio()
+        if score > best_score:
+            best_score = score
+            best_candidate = candidate
+
+    return best_candidate if best_score >= 0.74 else None
+
+
+def _validate_sql_record_values(cur, sql: str, cte_sql: str) -> tuple[str, list[dict[str, str]]]:
+    """Correct close text filters to real record values before PostgreSQL plans the query."""
+    corrected_parts: list[str] = []
+    corrections: list[dict[str, str]] = []
+    last_index = 0
+
+    for match in SQL_STRING_FILTER_RE.finditer(sql):
+        kind = _record_kind_for_filter(sql, match.group("alias"), match.group("column"))
+        if not kind:
+            continue
+
+        raw_value = match.group("value")
+        lookup_value = raw_value.replace("''", "'")
+        core_value = lookup_value.strip("%").strip()
+        if not core_value or re.fullmatch(r"[\d\s._@+-]+", core_value):
+            continue
+
+        record_value = _find_record_value(cur, cte_sql, kind, raw_value)
+        if not record_value:
+            continue
+
+        if _normalize_lookup_text(record_value) == _normalize_lookup_text(core_value):
+            continue
+
+        replacement_value = record_value.replace("'", "''")
+        if lookup_value.startswith("%"):
+            replacement_value = f"%{replacement_value}"
+        if lookup_value.endswith("%"):
+            replacement_value = f"{replacement_value}%"
+
+        corrected_parts.append(sql[last_index : match.start("value")])
+        corrected_parts.append(replacement_value)
+        last_index = match.end("value")
+        corrections.append(
+            {
+                "column": match.group("column"),
+                "original": core_value,
+                "corrected": record_value,
+                "kind": kind,
+            }
+        )
+
+    if not corrections:
+        return sql, []
+
+    corrected_parts.append(sql[last_index:])
+    return "".join(corrected_parts), corrections
 
 
 def _table_markdown(rows: list[dict[str, Any]], limit: int = 20) -> str:
@@ -257,14 +567,16 @@ def _compatibility_ctes(cur) -> str:
         f"""
         SELECT
             tam.project_id,
+            p.name AS project_name,
             tam.task_id,
             t.name AS task_name,
             tam.employee_id,
             e.full_name AS employee_name,
-            {_column_expr("tam", assignment_match_columns, "skills_match")} AS skills_match,
-            {_column_expr("tam", assignment_match_columns, "missing_skills")} AS missing_skills,
+            {_column_expr("tam", assignment_match_columns, "skills_match")}::text AS skills_match,
+            {_column_expr("tam", assignment_match_columns, "missing_skills")}::text AS missing_skills,
             {_column_expr("tam", assignment_match_columns, "semantic_match_score", "0")} AS semantic_match_score
         FROM public.team_assignment_match tam
+        LEFT JOIN project p ON p.project_id = tam.project_id
         LEFT JOIN task t ON t.task_id = tam.task_id
         LEFT JOIN employee e ON e.employee_id::text = tam.employee_id::text
         """
@@ -272,6 +584,7 @@ def _compatibility_ctes(cur) -> str:
         else """
         SELECT
             NULL::integer AS project_id,
+            NULL::text AS project_name,
             NULL::integer AS task_id,
             NULL::text AS task_name,
             NULL::text AS employee_id,
@@ -381,8 +694,8 @@ def _with_virtual_views(cur, sql: str) -> str:
     return sql
 
 
-def _execute_select(sql: str, max_rows: int = 100) -> list[dict[str, Any]]:
-    safe_sql = _validate_readonly_sql(sql)
+def _execute_select_result(sql: str, max_rows: int = 100) -> dict[str, Any]:
+    safe_sql = _normalize_generated_sql(_validate_readonly_sql(sql))
     max_rows = max(1, min(int(max_rows or 100), 500))
 
     conn = get_connection()
@@ -390,11 +703,26 @@ def _execute_select(sql: str, max_rows: int = 100) -> list[dict[str, Any]]:
         raise RuntimeError("Database connection not available.")
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            wrapped = f"SELECT * FROM ({_with_virtual_views(cur, safe_sql)}) AS pm_query LIMIT {max_rows}"
+            corrections: list[dict[str, str]] = []
+            query_body = safe_sql
+            if not re.match(r"^\s*with\b", safe_sql, flags=re.IGNORECASE):
+                cte_sql = _compatibility_ctes(cur)
+                safe_sql, corrections = _validate_sql_record_values(cur, safe_sql, cte_sql)
+                query_body = f"{cte_sql}\n{safe_sql}"
+            wrapped = f"SELECT * FROM ({query_body}) AS pm_query LIMIT {max_rows}"
+            cur.execute(f"EXPLAIN {wrapped}")
             cur.execute(wrapped)
-            return [_serialize(dict(row)) for row in cur.fetchall()]
+            return {
+                "rows": [_serialize(dict(row)) for row in cur.fetchall()],
+                "validated_query": safe_sql,
+                "value_corrections": corrections,
+            }
     finally:
         release_connection(conn)
+
+
+def _execute_select(sql: str, max_rows: int = 100) -> list[dict[str, Any]]:
+    return _execute_select_result(sql, max_rows=max_rows)["rows"]
 
 
 def _fallback_sql_for_question(question: str) -> str:
@@ -418,7 +746,214 @@ def _fallback_sql_for_question(question: str) -> str:
     """
 
 
+def _employee_scope_message() -> str:
+    return (
+        "For employee accounts, Tella can only answer questions about your own assigned tasks, "
+        "your project context, your own alerts, and teammate task names only within projects you share."
+    )
+
+
+def _extract_peer_task_name(question: str) -> str | None:
+    lower = question.lower()
+    if not re.search(r"\btasks?\b", lower):
+        return None
+    if re.search(r"\b(my|mine|myself|me|i)\b", lower):
+        return None
+
+    cleaned = re.sub(r"[^a-zA-Z0-9@\s._-]", " ", question)
+    stopwords = {
+        "what",
+        "which",
+        "show",
+        "list",
+        "give",
+        "me",
+        "the",
+        "a",
+        "an",
+        "task",
+        "tasks",
+        "does",
+        "do",
+        "have",
+        "has",
+        "had",
+        "assigned",
+        "assignment",
+        "assignments",
+        "for",
+        "of",
+        "to",
+        "is",
+        "are",
+        "employee",
+        "member",
+        "work",
+        "working",
+        "on",
+        "about",
+        "please",
+        "blocked",
+        "overdue",
+        "completed",
+        "done",
+        "not",
+        "started",
+        "status",
+    }
+    words = [word for word in cleaned.split() if word.lower() not in stopwords]
+    candidate = " ".join(words).strip()
+    return candidate[:80] if len(candidate) >= 2 else None
+
+
+def _employee_scoped_sql_for_question(question: str, employee_id: str) -> str | None:
+    lower = question.lower()
+    employee_literal = employee_id.replace("'", "''")
+
+    peer_task_name = _extract_peer_task_name(question)
+    if peer_task_name:
+        peer_literal = peer_task_name.replace("'", "''").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"""
+        SELECT DISTINCT
+            peer.employee_id,
+            peer.employee_name,
+            t.task_id,
+            t.name AS task_name,
+            t.status,
+            t.priority,
+            t.deadline,
+            t.estimated_hours,
+            t.progress_percent,
+            p.project_id,
+            p.name AS project_name
+        FROM employee_task self_et
+        JOIN task self_task ON self_task.task_id = self_et.task_id
+        JOIN project p ON p.project_id = self_task.project_id
+        JOIN task t ON t.project_id = p.project_id
+        JOIN employee_task peer_et ON peer_et.task_id = t.task_id
+        JOIN employee peer ON peer.employee_id::text = peer_et.employee_id::text
+        WHERE self_et.employee_id::text = '{employee_literal}'
+          AND peer.employee_id::text <> '{employee_literal}'
+          AND LOWER(COALESCE(p.status, '')) NOT IN ('closed', 'completed', 'done', 'archived')
+          AND (
+            peer.employee_name ILIKE '%%{peer_literal}%%'
+            OR peer.full_name ILIKE '%%{peer_literal}%%'
+            OR peer.email ILIKE '%%{peer_literal}%%'
+          )
+        ORDER BY p.name ASC, t.deadline NULLS LAST, t.task_id
+        LIMIT 50
+        """
+
+    if re.search(r"\b(other employees?|all employees?|employees?|team workload|employee workload|who knows|skills?|past decisions?)\b", lower):
+        return None
+    if re.search(r"\bworkload\b", lower) and not re.search(r"\b(my|mine|myself|me|i)\b", lower):
+        return None
+    if re.search(r"\b(email|phone|profile|cv|resume|assessment|personality|work\s*style)\b", lower) and not re.search(
+        r"\b(my|mine|myself|me|i)\b",
+        lower,
+    ):
+        return None
+
+    if re.search(r"\b(alert|alerts?|risk|risks|notification|notifications)\b", lower):
+        return f"""
+        SELECT
+            a.alert_id,
+            a.alert_type,
+            a.status,
+            a.alert_date,
+            p.name AS project_name,
+            t.name AS task_name,
+            COALESCE(a.message, '') AS message
+        FROM alert a
+        LEFT JOIN task t ON t.task_id = a.task_id
+        LEFT JOIN project p ON p.project_id = COALESCE(a.project_id, t.project_id)
+        WHERE a.employee_id::text = '{employee_literal}'
+          AND COALESCE(a.alert_type::text, '') <> 'task_needs_review'
+          AND LOWER(COALESCE(a.status::text, 'open')) <> 'resolved'
+        ORDER BY a.alert_date DESC NULLS LAST, a.alert_id DESC
+        LIMIT 50
+        """
+
+    if re.search(r"\b(project|projects)\b", lower):
+        active_filter = (
+            "AND LOWER(COALESCE(p.status, '')) NOT IN ('closed', 'completed', 'done', 'archived')"
+            if re.search(r"\b(active|current|working|work(?:ing)?\s+on|now|in\s+progress)\b", lower)
+            else ""
+        )
+        return f"""
+        SELECT DISTINCT
+            p.project_id,
+            p.name AS project_name,
+            p.status,
+            p.start_date,
+            p.end_date,
+            p.deadline
+        FROM employee_task et
+        JOIN task t ON t.task_id = et.task_id
+        JOIN project p ON p.project_id = t.project_id
+        WHERE et.employee_id::text = '{employee_literal}'
+        {active_filter}
+        ORDER BY p.deadline NULLS LAST, p.project_id
+        """
+
+    if re.search(r"\b(blocked|overdue)\b", lower):
+        return f"""
+        SELECT
+            t.task_id,
+            t.name AS task_name,
+            t.status,
+            t.priority,
+            t.deadline,
+            t.estimated_hours,
+            t.progress_percent,
+            p.project_id,
+            p.name AS project_name
+        FROM employee_task et
+        JOIN task t ON t.task_id = et.task_id
+        LEFT JOIN project p ON p.project_id = t.project_id
+        WHERE et.employee_id::text = '{employee_literal}'
+          AND (
+            LOWER(COALESCE(t.status, '')) = 'blocked'
+            OR (
+              t.deadline IS NOT NULL
+              AND t.deadline < current_date
+              AND LOWER(COALESCE(t.status, '')) NOT IN ('completed', 'done', 'closed')
+            )
+          )
+        ORDER BY t.deadline NULLS LAST, t.task_id
+        LIMIT 100
+        """
+
+    return f"""
+    SELECT
+        t.task_id,
+        t.name AS task_name,
+        t.status,
+        t.priority,
+        t.deadline,
+        t.estimated_hours,
+        t.progress_percent,
+        p.project_id,
+        p.name AS project_name
+    FROM employee_task et
+    JOIN task t ON t.task_id = et.task_id
+    LEFT JOIN project p ON p.project_id = t.project_id
+    WHERE et.employee_id::text = '{employee_literal}'
+    ORDER BY t.deadline NULLS LAST, t.task_id
+    LIMIT 100
+    """
+
+
 class ConstellaToolService:
+    def __init__(self, access_context: ChatAccessContext | None = None) -> None:
+        self.access_context = access_context
+
+    def _is_employee_scoped(self) -> bool:
+        return bool(self.access_context and not self.access_context.is_project_manager)
+
+    def _employee_id(self) -> str:
+        return str(self.access_context.employee_id if self.access_context else "").strip()
+
     def extract(self, text: str) -> dict[str, Any]:
         words = sorted({word.strip(".,;:()[]{}").lower() for word in text.split() if len(word) > 2})
         return {"text": text, "skills": words[:30]}
@@ -458,11 +993,67 @@ class ConstellaToolService:
         context: str | None = None,
         last_mentioned_employee_name: str | None = None,
     ) -> dict[str, Any]:
+        if self._is_employee_scoped():
+            employee_id = self._employee_id()
+            sql = _employee_scoped_sql_for_question(question, employee_id)
+            if not sql:
+                return {
+                    "question": question,
+                    "sql": "",
+                    "sql_source": "employee_scope",
+                    "row_count": 0,
+                    "columns": [],
+                    "summary": _employee_scope_message(),
+                    "rows": [],
+                    "scope_limited": True,
+                }
+            try:
+                result = _execute_select_result(sql, max_rows=max_rows)
+                rows = result["rows"]
+            except Exception as exc:
+                return {
+                    "question": question,
+                    "sql": sql,
+                    "sql_source": "employee_scope",
+                    "row_count": 0,
+                    "columns": [],
+                    "summary": "The employee-scoped query could not be validated.",
+                    "rows": [],
+                    "validation_error": str(exc),
+                }
+            return {
+                "question": question,
+                "sql": sql,
+                "validated_query": result["validated_query"],
+                "value_corrections": result["value_corrections"],
+                "sql_source": "employee_scope",
+                "row_count": len(rows),
+                "columns": list(rows[0].keys()) if rows else [],
+                "summary": f"Found {len(rows)} employee-scoped row(s)." if rows else "No employee-scoped records found.",
+                "table_markdown": _table_markdown(rows, limit=min(max_rows, 10)),
+                "rows": rows,
+            }
+
         sql = _fallback_sql_for_question(question)
-        rows = _execute_select(sql, max_rows=max_rows)
+        try:
+            result = _execute_select_result(sql, max_rows=max_rows)
+            rows = result["rows"]
+        except Exception as exc:
+            return {
+                "question": question,
+                "sql": sql,
+                "sql_source": "fallback",
+                "row_count": 0,
+                "columns": [],
+                "summary": "The generated query could not be validated against the current records.",
+                "rows": [],
+                "validation_error": str(exc),
+            }
         return {
             "question": question,
             "sql": sql,
+            "validated_query": result["validated_query"],
+            "value_corrections": result["value_corrections"],
             "sql_source": "fallback",
             "row_count": len(rows),
             "columns": list(rows[0].keys()) if rows else [],
@@ -488,11 +1079,70 @@ class ConstellaToolService:
             "notes": "Use read-only SQL for mcp_query. Use create_task for task creation.",
         }
 
-    def mcp_query(self, query: str, max_rows: int = 100) -> dict[str, Any]:
-        sql = _validate_readonly_sql(query)
-        rows = _execute_select(sql, max_rows=max_rows)
+    def mcp_query(self, query: str, max_rows: int = 100, user_text: str | None = None) -> dict[str, Any]:
+        if self._is_employee_scoped():
+            question = str(user_text or query or "")
+            employee_id = self._employee_id()
+            sql = _employee_scoped_sql_for_question(question, employee_id)
+            if not sql:
+                return {
+                    "query": "",
+                    "row_count": 0,
+                    "columns": [],
+                    "rows": [],
+                    "table_markdown": "No data.",
+                    "summary": _employee_scope_message(),
+                    "scope_limited": True,
+                }
+            try:
+                result = _execute_select_result(sql, max_rows=max_rows)
+                rows = result["rows"]
+            except Exception as exc:
+                return {
+                    "query": sql,
+                    "row_count": 0,
+                    "columns": [],
+                    "rows": [],
+                    "table_markdown": "No data.",
+                    "validation_error": str(exc),
+                }
+            return {
+                "query": sql,
+                "validated_query": result["validated_query"],
+                "value_corrections": result["value_corrections"],
+                "row_count": len(rows),
+                "columns": list(rows[0].keys()) if rows else [],
+                "rows": rows,
+                "table_markdown": _table_markdown(rows, limit=min(max_rows, 20)),
+            }
+
+        try:
+            sql = _validate_readonly_sql(query)
+        except Exception as exc:
+            return {
+                "query": str(query or ""),
+                "row_count": 0,
+                "columns": [],
+                "rows": [],
+                "table_markdown": "No data.",
+                "validation_error": str(exc),
+            }
+        try:
+            result = _execute_select_result(sql, max_rows=max_rows)
+            rows = result["rows"]
+        except Exception as exc:
+            return {
+                "query": sql,
+                "row_count": 0,
+                "columns": [],
+                "rows": [],
+                "table_markdown": "No data.",
+                "validation_error": str(exc),
+            }
         return {
             "query": sql,
+            "validated_query": result["validated_query"],
+            "value_corrections": result["value_corrections"],
             "row_count": len(rows),
             "columns": list(rows[0].keys()) if rows else [],
             "rows": rows,

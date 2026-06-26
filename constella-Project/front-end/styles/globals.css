@@ -2928,6 +2928,7 @@ button {
 .co-badge {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   width: fit-content;
   min-height: 24px;
   border-radius: 999px;
@@ -3167,6 +3168,17 @@ button {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.co-project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.co-project-actions .co-btn {
+  flex: 1 1 150px;
+  justify-content: center;
 }
 
 .co-completion-banner {
@@ -7265,6 +7277,11 @@ body.tb-modal-open {
   margin-top: 18px;
 }
 
+.ws-archived-projects {
+  margin-top: 18px;
+  border-color: rgba(148, 163, 184, 0.18);
+}
+
 .ws-close-project-modal {
   width: min(640px, 100%);
   border: 1px solid var(--dash-border);
@@ -7473,6 +7490,35 @@ body.tb-modal-open {
 .ws-report-body::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: rgba(192, 132, 252, 0.7);
+}
+
+.ws-report-archive-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(88, 28, 135, 0.24), rgba(30, 41, 59, 0.46));
+}
+
+.ws-report-archive-prompt strong {
+  display: block;
+  color: #f8fafc;
+  font-size: 1rem;
+}
+
+.ws-report-archive-prompt p {
+  margin: 4px 0 0;
+  color: var(--dash-muted);
+}
+
+.ws-report-archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 .ws-report-summary,

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, BookOpen } from "lucide-react";
+import { AlertTriangle, Archive, BookOpen, FileText, RotateCcw } from "lucide-react";
 import { apiClient } from "../../lib/apiClient";
 import { useSessionUser } from "../../lib/auth-client";
 import { isProjectManager } from "../../lib/permissions";
@@ -141,7 +141,77 @@ function LearningRecommendation({ learning }) {
   );
 }
 
-function ManagerDashboard({ data, user, onCreateProject }) {
+function ArchivedProjectsPanel({ projects, restoringProjectId, onRestore }) {
+  const archived = Array.isArray(projects) ? projects.slice(0, 3) : [];
+
+  if (!archived.length) return null;
+
+  return (
+    <section className="co-section" aria-labelledby="archived-projects-title">
+      <div className="co-section-heading co-section-heading-row">
+        <div>
+          <h2 id="archived-projects-title">Archived Projects</h2>
+          <p>Historical projects are preserved for reports and analytics.</p>
+        </div>
+        <Link href="/projects" className="co-link">
+          View archive
+        </Link>
+      </div>
+      <div className="co-project-grid">
+        {archived.map((project) => {
+          const projectId = project?.project_id;
+          const totalTasks = safeNumber(project?.total_tasks);
+          const completedTasks = safeNumber(project?.completed_tasks);
+          const progress = safeNumber(project?.completion_percentage);
+          return (
+            <article key={projectId || project?.name} className="co-project-card">
+              <div className="co-card-head">
+                <h3>{project?.name || "Untitled project"}</h3>
+                <span className="co-badge co-badge-success">
+                  <Archive size={14} />
+                  Archived
+                </span>
+              </div>
+              <p className="co-project-count">
+                {completedTasks} of {totalTasks} tasks completed
+              </p>
+              <div className="co-progress-row" aria-label={`${progress}% complete`}>
+                <div className="co-progress">
+                  <span style={{ width: `${progress}%` }} />
+                </div>
+                <strong>{progress}%</strong>
+              </div>
+              <div className="co-project-details">
+                <span>Start: {project?.start_date || "N/A"}</span>
+                <span>Archived: {project?.end_date || "N/A"}</span>
+              </div>
+              <div className="co-project-actions">
+                <Link
+                  href={`/projects?reportProject=${projectId}`}
+                  className="co-btn co-btn-secondary"
+                >
+                  <FileText size={16} />
+                  View Report
+                </Link>
+                <button
+                  type="button"
+                  className="co-btn co-btn-secondary"
+                  onClick={() => onRestore(projectId)}
+                  disabled={!projectId || restoringProjectId === projectId}
+                >
+                  <RotateCcw size={16} />
+                  {restoringProjectId === projectId ? "Restoring..." : "Restore"}
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ManagerDashboard({ data, user, onCreateProject, restoringProjectId, onRestoreArchivedProject }) {
   const unreadCount = safeNumber(data?.kpis?.open_alerts);
   const readyToCloseProjects = (Array.isArray(data?.completed_projects)
     ? data.completed_projects
@@ -172,6 +242,11 @@ function ManagerDashboard({ data, user, onCreateProject }) {
           headingId="ready-to-close-projects-title"
         />
       ) : null}
+      <ArchivedProjectsPanel
+        projects={data?.archived_projects}
+        restoringProjectId={restoringProjectId}
+        onRestore={onRestoreArchivedProject}
+      />
       <div className="co-bottom-grid">
         <UpcomingDeadlines tasks={data?.upcoming_deadlines} />
         <RecentActivity items={data?.recent_activity} />
@@ -241,6 +316,7 @@ export default function DashboardMain() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [analysisResult, setAnalysisResult] = useState(null);
   const [isResultOpen, setIsResultOpen] = useState(false);
+  const [restoringProjectId, setRestoringProjectId] = useState(null);
 
   const isManager = isProjectManager(user);
   const endpoint = useMemo(
@@ -253,7 +329,18 @@ export default function DashboardMain() {
     setIsLoading(true);
     setError("");
     try {
-      const payload = await apiClient(endpoint, { method: "GET" });
+      let payload = await apiClient(endpoint, { method: "GET" });
+      if (isManager) {
+        try {
+          const archived = await apiClient("/projects/archived", { method: "GET" });
+          payload = {
+            ...payload,
+            archived_projects: Array.isArray(archived?.projects) ? archived.projects : [],
+          };
+        } catch {
+          payload = { ...payload, archived_projects: [] };
+        }
+      }
       setData(payload);
     } catch (err) {
       setError(err?.message || "Unable to load dashboard.");
@@ -272,6 +359,23 @@ export default function DashboardMain() {
     setIsResultOpen(true);
   };
 
+  const handleRestoreArchivedProject = useCallback(
+    async (projectId) => {
+      if (!projectId) return;
+      setRestoringProjectId(projectId);
+      setError("");
+      try {
+        await apiClient(`/projects/${projectId}/unarchive`, { method: "PUT" });
+        await loadDashboard();
+      } catch (err) {
+        setError(err?.message || "Unable to restore archived project.");
+      } finally {
+        setRestoringProjectId(null);
+      }
+    },
+    [loadDashboard]
+  );
+
   if (isUserLoading || isLoading) return <DashboardSkeleton />;
   if (error) return <ErrorState message={error} onRetry={loadDashboard} />;
 
@@ -282,6 +386,8 @@ export default function DashboardMain() {
           data={data || EMPTY_MANAGER_DATA}
           user={user}
           onCreateProject={() => setIsCreateOpen(true)}
+          restoringProjectId={restoringProjectId}
+          onRestoreArchivedProject={handleRestoreArchivedProject}
         />
       ) : (
         <EmployeeDashboard data={data || EMPTY_EMPLOYEE_DATA} user={user} />

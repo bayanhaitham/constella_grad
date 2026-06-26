@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { apiClient } from "@/lib/apiClient";
-import { getRoleLabel } from "@/lib/auth";
+import { getRoleLabel, USER_ROLES } from "@/lib/auth";
 import { clearUserSession, useSessionUser } from "@/lib/auth-client";
 import {
   Home,
@@ -26,7 +26,7 @@ const navigationItems = [
   { id: "dashboard", name: "Dashboard", icon: Home, href: "/dashboard" },
   { id: "projects", name: "Projects", icon: FileText, href: "/projects" },
   { id: "tasks", name: "Tasks", icon: ListChecks, href: "/tasks" },
-  { id: "stella", name: "Stella AI", icon: Bot, href: "/stella" },
+  { id: "stella", name: "Tella", icon: Bot, href: "/stella" },
   { id: "notifications", name: "Notifications", icon: Bell, href: "/notifications" },
   { id: "profile", name: "Profile", icon: User, href: "/profile" },
   { id: "settings", name: "Settings", icon: Settings, href: "/settings" },
@@ -130,7 +130,9 @@ export function Sidebar({ className = "", children }) {
 
   const resolvedNavigationItems = useMemo(
     () =>
-      navigationItems.map((item) =>
+      navigationItems
+        .filter((item) => item.id !== "stella" || user?.role === USER_ROLES.PROJECT_MANAGER)
+        .map((item) =>
         item.id === "notifications"
           ? {
               ...item,
@@ -141,7 +143,7 @@ export function Sidebar({ className = "", children }) {
             }
           : item
       ),
-    [activeAlerts, unreadNotifications]
+    [activeAlerts, unreadNotifications, user?.role]
   );
 
   const handleItemClick = (itemId) => {

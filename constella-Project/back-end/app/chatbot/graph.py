@@ -205,6 +205,83 @@ async def _generate_query_spec(
     tasks_for_project_id: int | None = None
     tasks_for_named_project: str | None = None
 
+    if re.search(r"\b(project|projects)\b", text_lower) and re.search(
+        r"\b(active|running|current|working\s+on|work(?:ing)?\s+on\s+now|in\s+progress)\b",
+        text_lower,
+    ) and not re.search(r"\bmissing\s+skills?\b|\bskills?\s+(?:are\s+)?missing\b", text_lower):
+        sql = (
+            "SELECT project_id, name AS project_name, status, start_date, end_date, deadline "
+            "FROM project "
+            "WHERE LOWER(COALESCE(status, '')) NOT IN ('closed', 'completed', 'done', 'archived') "
+            "ORDER BY deadline NULLS LAST, project_id"
+        )
+        return {"sql": sql, "reason": "Active projects mapped to non-closed project statuses"}
+
+    if re.search(r"\b(blocked|overdue)\b", text_lower) and re.search(r"\btasks?\b", text_lower):
+        sql = (
+            "SELECT t.task_id, t.name AS task_name, t.status, t.deadline, p.name AS project_name "
+            "FROM task t "
+            "LEFT JOIN project p ON p.project_id = t.project_id "
+            "WHERE LOWER(COALESCE(t.status, '')) = 'blocked' "
+            "OR (t.deadline IS NOT NULL AND t.deadline < current_date "
+            "AND LOWER(COALESCE(t.status, '')) NOT IN ('completed', 'done', 'closed')) "
+            "ORDER BY t.deadline NULLS LAST, t.task_id"
+        )
+        return {"sql": sql, "reason": "Blocked or overdue task check using real task status/deadline"}
+
+    project_workload_match = re.search(
+        r"\bemployees?\s+(?:in|on|for)\s+(.+?)\s+project\b.*\bworkload\b|\bworkload\b.*\bemployees?\s+(?:in|on|for)\s+(.+?)\s+project\b",
+        user_text,
+        flags=re.IGNORECASE,
+    )
+    if project_workload_match:
+        raw_project_name = (project_workload_match.group(1) or project_workload_match.group(2) or "").strip()
+        project_name = re.sub(r"[^\w\s\-]", " ", raw_project_name).strip()
+        escaped_project_name = project_name.replace("'", "''").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        sql = (
+            "SELECT e.employee_id, e.employee_name, p.name AS project_name, "
+            "COUNT(DISTINCT t.task_id) AS assigned_tasks, "
+            "COALESCE(SUM(COALESCE(t.estimated_hours, 0)), 0) AS estimated_hours "
+            "FROM employee e "
+            "JOIN employee_task et ON e.employee_id::text = et.employee_id::text "
+            "JOIN task t ON t.task_id = et.task_id "
+            "JOIN project p ON p.project_id = t.project_id "
+            f"WHERE p.name ILIKE '%%{escaped_project_name}%%' "
+            "GROUP BY e.employee_id, e.employee_name, p.name "
+            "ORDER BY estimated_hours DESC, assigned_tasks DESC, e.employee_name ASC"
+        )
+        return {"sql": sql, "reason": "Project employee workload aggregation"}
+
+    if re.search(r"\bworkload\b", text_lower) and re.search(r"\bemployees?\b|\beach\s+employee\b", text_lower):
+        active_status_filter = "LOWER(COALESCE(p.status, '')) NOT IN ('closed', 'completed', 'done', 'archived')"
+        sql = (
+            "SELECT e.employee_id, e.employee_name, e.email, "
+            f"COUNT(DISTINCT CASE WHEN {active_status_filter} THEN t.task_id END) AS active_tasks, "
+            f"COALESCE(SUM(CASE WHEN {active_status_filter} THEN COALESCE(t.estimated_hours, 0) ELSE 0 END), 0) AS estimated_hours, "
+            f"COALESCE(string_agg(DISTINCT CASE WHEN {active_status_filter} THEN p.name END, ', '), '') AS active_projects "
+            "FROM employee e "
+            "LEFT JOIN employee_task et ON e.employee_id::text = et.employee_id::text "
+            "LEFT JOIN task t ON t.task_id = et.task_id "
+            "LEFT JOIN project p ON p.project_id = t.project_id "
+            "GROUP BY e.employee_id, e.employee_name, e.email "
+            "ORDER BY estimated_hours DESC, active_tasks DESC, e.employee_name ASC "
+            "LIMIT 100"
+        )
+        return {"sql": sql, "reason": "Employee active workload aggregation"}
+
+    if re.search(r"\bmissing\s+skills?\b|\bskills?\s+(?:are\s+)?missing\b", text_lower):
+        active_project_filter = "LOWER(COALESCE(p.status, '')) NOT IN ('closed', 'completed', 'done', 'archived')"
+        sql = (
+            "SELECT am.project_name, am.task_name, am.employee_name, am.missing_skills, am.semantic_match_score "
+            "FROM assignment_match_master am "
+            "JOIN project p ON p.project_id = am.project_id "
+            f"WHERE {active_project_filter} "
+            "AND COALESCE(NULLIF(TRIM(am.missing_skills::text), ''), '') NOT IN ('', '[]', 'null') "
+            "ORDER BY am.project_name ASC, am.task_name ASC, am.employee_name ASC "
+            "LIMIT 50"
+        )
+        return {"sql": sql, "reason": "Missing skills from saved team assignment matches for active projects"}
+
     # =========================================================================
     # 1. PRIMARY PATH: LLM Query Generation (Moved to the top!)
     # =========================================================================
@@ -625,6 +702,57 @@ def _format_assignment_match_rows(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _format_workload_rows(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return "I couldn't find workload information in the current database."
+
+    visible_rows = rows[:10]
+    lines = [f"Here is the current workload for {len(rows)} {_plural(len(rows), 'employee')}, based on active project assignments:"]
+    for row in visible_rows:
+        name = _row_employee_name(row)
+        estimated_hours = _format_value(row.get("estimated_hours")) or "0"
+        task_count = _format_value(row.get("active_tasks")) or _format_value(row.get("assigned_tasks")) or "0"
+        projects = _format_value(row.get("active_projects")) or _format_value(row.get("project_name"))
+        project_text = f" on {projects}" if projects else ""
+        lines.append(f"- {name}: {estimated_hours} estimated hours across {task_count} {_plural(int(float(task_count or 0)), 'task')}{project_text}.")
+    if len(rows) > len(visible_rows):
+        lines.append(f"There are {len(rows) - len(visible_rows)} more employees beyond this summary.")
+    return "\n".join(lines)
+
+
+def _format_missing_skill_rows(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return "I couldn't find saved missing-skill gaps for the current active projects."
+
+    def clean_missing_skills(value: Any) -> str:
+        if isinstance(value, list):
+            return ", ".join(str(item).strip() for item in value if str(item).strip())
+        text = _format_value(value)
+        if not text:
+            return ""
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return ", ".join(str(item).strip() for item in parsed if str(item).strip())
+        except Exception:
+            pass
+        return text.strip("[]").replace('"', "").replace("'", "").strip()
+
+    lines = [f"I found missing-skill gaps in {len(rows)} active project assignment {_plural(len(rows), 'record')}:"] 
+    for row in rows[:8]:
+        project = _row_project_name(row)
+        task = _row_task_name(row)
+        employee = _row_employee_name(row)
+        missing = clean_missing_skills(row.get("missing_skills")) or "unspecified skills"
+        score = _format_percent(row.get("semantic_match_score"))
+        details = [item for item in [project, task, employee] if item]
+        score_text = f" Current match: {score}." if score else ""
+        lines.append(f"- {missing}{_join_detail(details)}.{score_text}")
+    if len(rows) > 8:
+        lines.append(f"There are {len(rows) - 8} additional missing-skill records.")
+    return "\n".join(lines)
+
+
 def _format_employee_rows(rows: list[dict[str, Any]]) -> str:
     count = len(rows)
     if count == 0:
@@ -736,8 +864,12 @@ def _format_generic_rows(rows: list[dict[str, Any]]) -> str:
 def _format_rows_as_stella(rows: list[dict[str, Any]], query: str = "") -> str:
     lower_query = query.lower()
     if not rows:
+        if re.search(r"\b(blocked|overdue)\b", lower_query):
+            return "I couldn't find any blocked or overdue tasks in the current database."
         if re.search(r"\b(who|employee|employees|knows?|has|have|experience|developer|developers)\b", lower_query):
             return "I couldn't find any employees matching that skill or capability in the current database."
+        if re.search(r"\bmissing\s+skills?\b|\bskills?\s+(?:are\s+)?missing\b", lower_query):
+            return "I couldn't find saved missing-skill gaps for the current active projects."
         if re.search(r"\b(tasks?|require|requires|required|requiring|need|needs|needed)\b", lower_query):
             return "I couldn't find any tasks with that requirement in the current database."
         return "I couldn't find matching information in the current database."
@@ -747,8 +879,12 @@ def _format_rows_as_stella(rows: list[dict[str, Any]], query: str = "") -> str:
         return _format_employee_skill_rows(rows)
     if "required_skill" in columns:
         return _format_task_skill_rows(rows)
+    if "missing_skills" in columns and ("project_name" in columns or "task_name" in columns):
+        return _format_missing_skill_rows(rows)
     if {"semantic_match_score", "skills_match", "missing_skills"}.intersection(columns):
         return _format_assignment_match_rows(rows)
+    if "estimated_hours" in columns and ("active_tasks" in columns or "assigned_tasks" in columns):
+        return _format_workload_rows(rows)
     if "alert_type" in columns or "is_resolved" in columns:
         return _format_alert_rows(rows)
     if "task_name" in columns or ("task_id" in columns and "status" in columns):
@@ -762,6 +898,12 @@ def _format_rows_as_stella(rows: list[dict[str, Any]], query: str = "") -> str:
 
 def _format_tool_result(tool_name: str, payload: Any, user_text: str = "") -> str:
     if isinstance(payload, dict):
+        if payload.get("scope_limited"):
+            return str(
+                payload.get("summary")
+                or "For employee accounts, Tella can only answer questions about your own assigned tasks, project context, and alerts."
+            )
+
         if tool_name == "search_past_decisions":
             results = payload.get("results") or []
             if not results:
@@ -772,6 +914,11 @@ def _format_tool_result(tool_name: str, payload: Any, user_text: str = "") -> st
             return "\n".join(lines)
 
         if tool_name in {"mcp_query", "pm.ask"}:
+            if payload.get("validation_error"):
+                return (
+                    "I could not safely validate that database query against the current Constella records. "
+                    "Please ask the question a little more specifically, for example by naming the employee, project, task, or skill."
+                )
             rows = payload.get("rows") or []
             if isinstance(rows, list):
                 return _format_rows_as_stella([row for row in rows if isinstance(row, dict)], payload.get("query") or user_text)
@@ -948,7 +1095,7 @@ def _build_query_agent_node(runtime: RuntimeContext):
         return {
             "query_buffer": query_json,
             "selected_tool": "mcp_query",
-            "tool_args": {"query": spec["sql"], "max_rows": 100},
+            "tool_args": {"query": spec["sql"], "max_rows": 100, "user_text": user_text},
             "next_action": "tool_executor",
             "pagination_topic": str(spec.get("pagination_topic", state.get("pagination_topic", ""))),
             "pagination_offset": int(spec.get("pagination_offset", state.get("pagination_offset", 0))),

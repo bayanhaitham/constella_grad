@@ -66,7 +66,12 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", SMTP_USERNAME)
 SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
 PROJECT_COMPLETED_STATUSES = {"completed", "complete", "done", "closed"}
+PROJECT_ARCHIVED_STATUS = "archived"
 WORKLOAD_DAILY_HOUR_LIMIT = 8.0
+
+
+def _status_key(value: Any) -> str:
+    return str(value or "").strip().replace("_", " ").lower()
 
 
 def _resolve_task_duration(task: Dict[str, Any]) -> int:
@@ -1734,6 +1739,8 @@ def list_projects(user=Depends(get_current_user)):
         query = f"SELECT {project_select} FROM project"
         params: List[Any] = [sorted(accessible_project_ids)]
         query += " WHERE project_id = ANY(%s)"
+        if "status" in project_columns:
+            query += " AND COALESCE(LOWER(status::text), '') NOT IN ('archived')"
         query += " ORDER BY project_id DESC"
         cur.execute(query, params)
         rows = cur.fetchall()
@@ -2467,6 +2474,7 @@ def list_my_projects(user=Depends(get_current_user)):
             SELECT {", ".join(select_cols)}
             FROM project
             WHERE project_id = ANY(%s)
+              AND COALESCE(LOWER(status::text), '') NOT IN ('archived', 'completed', 'complete', 'done', 'closed')
             ORDER BY {project_name_col}
             """,
             (project_ids,),
@@ -2489,6 +2497,90 @@ def list_my_projects(user=Depends(get_current_user)):
                     "status": project_status or "active",
                 }
             )
+        return {"projects": projects}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"}) from exc
+    finally:
+        cur.close()
+        release_connection(conn)
+
+
+@router.get("/archived")
+def list_archived_projects(user=Depends(get_current_user)):
+    if not user.get("id"):
+        raise HTTPException(status_code=401, detail={"code": "UNAUTHORIZED"})
+
+    conn = get_connection()
+    if conn is None:
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
+    cur = conn.cursor()
+
+    try:
+        current_employee = fetch_current_employee(cur, user)
+        if not is_project_manager(current_employee):
+            raise HTTPException(status_code=403, detail={"code": "FORBIDDEN"})
+        manager_id = str(current_employee.get("employee_id") or current_employee.get("id") or "")
+
+        project_columns = _get_table_columns(cur, "project")
+        task_columns = _get_table_columns(cur, "task")
+        project_name_col = _get_project_name_column(project_columns)
+        if "project_id" not in project_columns or "manager_id" not in project_columns or not project_name_col:
+            raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
+
+        task_join = ""
+        completion_expr = "0"
+        total_expr = "0"
+        if "task_id" in task_columns and "project_id" in task_columns:
+            task_join = "LEFT JOIN task t ON t.project_id = p.project_id"
+            total_expr = "COUNT(t.task_id)"
+            task_status_expr = "t.status" if "status" in task_columns else "NULL"
+            task_progress_expr = "t.progress_percent" if "progress_percent" in task_columns else "0"
+            completion_expr = (
+                "SUM(CASE WHEN COALESCE(LOWER("
+                f"{task_status_expr}::text), '') IN ('completed', 'complete', 'done', 'closed') "
+                f"OR COALESCE({task_progress_expr}, 0) >= 100 THEN 1 ELSE 0 END)"
+            )
+
+        cur.execute(
+            f"""
+            SELECT
+                p.project_id,
+                p.{project_name_col} AS name,
+                {"p.description" if "description" in project_columns else "NULL AS description"},
+                {"p.status" if "status" in project_columns else "NULL AS status"},
+                {"p.start_date" if "start_date" in project_columns else "NULL AS start_date"},
+                {"p.end_date" if "end_date" in project_columns else "NULL AS end_date"},
+                {"p.deadline" if "deadline" in project_columns else "NULL AS deadline"},
+                {total_expr} AS total_tasks,
+                {completion_expr} AS completed_tasks
+            FROM project p
+            {task_join}
+            WHERE p.manager_id::text = %s
+              AND COALESCE(LOWER(p.status::text), '') = 'archived'
+            GROUP BY p.project_id, p.{project_name_col}
+                {", p.description" if "description" in project_columns else ""}
+                {", p.status" if "status" in project_columns else ""}
+                {", p.start_date" if "start_date" in project_columns else ""}
+                {", p.end_date" if "end_date" in project_columns else ""}
+                {", p.deadline" if "deadline" in project_columns else ""}
+            ORDER BY {"p.end_date" if "end_date" in project_columns else "p.project_id"} DESC NULLS LAST, p.project_id DESC
+            """,
+            (manager_id,),
+        )
+        cols = [desc[0] for desc in cur.description]
+        projects = []
+        for row in cur.fetchall():
+            item = dict(zip(cols, row))
+            total_tasks = int(item.get("total_tasks") or 0)
+            completed_tasks = int(item.get("completed_tasks") or 0)
+            item["total_tasks"] = total_tasks
+            item["completed_tasks"] = completed_tasks
+            item["completion_percentage"] = (
+                round((completed_tasks / total_tasks) * 100) if total_tasks else 0
+            )
+            projects.append(item)
         return {"projects": projects}
     except HTTPException:
         raise
@@ -2603,9 +2695,8 @@ def get_project_team(project_id: int, user=Depends(get_current_user)):
         release_connection(conn)
 
 
-@router.delete("/{project_id}")
-def delete_project_endpoint(project_id: int, user=Depends(get_current_user)):
-    """Permanently delete a manager-owned project and all of its task data."""
+@router.put("/{project_id}/archive")
+def archive_project_endpoint(project_id: int, user=Depends(get_current_user)):
     if not user.get("id"):
         raise HTTPException(status_code=401, detail={"code": "UNAUTHORIZED"})
 
@@ -2617,56 +2708,33 @@ def delete_project_endpoint(project_id: int, user=Depends(get_current_user)):
     try:
         current_employee = fetch_current_employee(cur, user)
         ensure_project_management_access(cur, current_employee, project_id)
-        project_name = _get_project_display_name(cur, project_id)
-        task_columns = _get_table_columns(cur, "task")
-        task_name_col = _get_task_name_column(task_columns)
-        if task_name_col:
-            cur.execute(
-                f"SELECT task_id, {task_name_col} FROM task WHERE project_id = %s",
-                (project_id,),
-            )
-            task_rows = cur.fetchall()
-            task_ids = [row[0] for row in task_rows if row[0] is not None]
-            task_names = [str(row[1] or "").strip() for row in task_rows]
-        else:
-            cur.execute("SELECT task_id FROM task WHERE project_id = %s", (project_id,))
-            task_ids = [row[0] for row in cur.fetchall() if row[0] is not None]
-            task_names = []
+        project_columns = _get_table_columns(cur, "project")
+        if "status" not in project_columns:
+            raise HTTPException(status_code=400, detail="Project status is not supported.")
 
-        inbox_deleted = _delete_project_inbox_items(
-            cur,
-            project_id=project_id,
-            project_name=project_name,
-            task_ids=task_ids,
-            task_names=task_names,
+        updates = ["status = %s"]
+        params: List[Any] = [PROJECT_ARCHIVED_STATUS]
+        if "end_date" in project_columns:
+            updates.append("end_date = COALESCE(end_date, CURRENT_DATE)")
+        if "completed_at" in project_columns:
+            updates.append("completed_at = COALESCE(completed_at, NOW())")
+        if "closed_at" in project_columns:
+            updates.append("closed_at = COALESCE(closed_at, NOW())")
+
+        cur.execute(
+            f"""
+            UPDATE project
+            SET {", ".join(updates)}
+            WHERE project_id = %s
+            RETURNING project_id
+            """,
+            params + [project_id],
         )
-
-        # These compatibility tables do not consistently have foreign keys in
-        # older Constella databases, so remove their task rows explicitly.
-        if task_ids:
-            for table_name in ("employee_task", "task_status_audit", "team_assignment_match"):
-                columns = _get_table_columns(cur, table_name)
-                if "task_id" in columns:
-                    cur.execute(
-                        f"DELETE FROM {table_name} WHERE task_id = ANY(%s)",
-                        (task_ids,),
-                    )
-
-        # team_assignment_match and task_status_audit may also contain rows
-        # linked only by project_id.
-        for table_name in ("team_assignment_match", "task_status_audit"):
-            columns = _get_table_columns(cur, table_name)
-            if "project_id" in columns:
-                cur.execute(
-                    f"DELETE FROM {table_name} WHERE project_id = %s",
-                    (project_id,),
-                )
-
-        cur.execute("DELETE FROM project WHERE project_id = %s", (project_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND"})
         conn.commit()
-        return {"deleted": True, "project_id": project_id, "inbox_deleted": inbox_deleted}
+        dw_refreshed = refresh_dw_safely(conn)
+        return {"status": PROJECT_ARCHIVED_STATUS, "dw_refreshed": bool(dw_refreshed)}
     except HTTPException:
         conn.rollback()
         raise
@@ -2676,6 +2744,54 @@ def delete_project_endpoint(project_id: int, user=Depends(get_current_user)):
     finally:
         cur.close()
         release_connection(conn)
+
+
+@router.put("/{project_id}/unarchive")
+def unarchive_project_endpoint(project_id: int, user=Depends(get_current_user)):
+    if not user.get("id"):
+        raise HTTPException(status_code=401, detail={"code": "UNAUTHORIZED"})
+
+    conn = get_connection()
+    if conn is None:
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
+    cur = conn.cursor()
+
+    try:
+        current_employee = fetch_current_employee(cur, user)
+        ensure_project_management_access(cur, current_employee, project_id)
+        project_columns = _get_table_columns(cur, "project")
+        if "status" not in project_columns:
+            raise HTTPException(status_code=400, detail="Project status is not supported.")
+
+        cur.execute(
+            """
+            UPDATE project
+            SET status = %s
+            WHERE project_id = %s
+            RETURNING project_id
+            """,
+            ("in_progress", project_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail={"code": "NOT_FOUND"})
+        conn.commit()
+        refresh_dw_safely(conn)
+        return {"status": "restored"}
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as exc:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"}) from exc
+    finally:
+        cur.close()
+        release_connection(conn)
+
+
+@router.delete("/{project_id}")
+def delete_project_endpoint(project_id: int, user=Depends(get_current_user)):
+    """Compatibility path: project removal is archival, never physical deletion."""
+    return archive_project_endpoint(project_id, user)
 
 
 @router.post("/{project_id}/close")
