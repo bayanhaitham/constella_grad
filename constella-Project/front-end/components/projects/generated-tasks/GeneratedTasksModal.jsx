@@ -29,18 +29,6 @@ const moveTask = (tasks, sourceId, targetId) => {
   return updated;
 };
 
-const applyOrderDependencies = (ordered) =>
-  ordered.map((task, index) => {
-    if (index === 0) {
-      return { ...task, depends_on: [], start_days_from_kickoff: 0 };
-    }
-    return {
-      ...task,
-      depends_on: [ordered[index - 1].name],
-      start_days_from_kickoff: 0,
-    };
-  });
-
 const ensureUniqueName = (tasks, desired, currentId) => {
   const base = desired.trim() || "Untitled task";
   let candidate = base;
@@ -50,6 +38,56 @@ const ensureUniqueName = (tasks, desired, currentId) => {
     counter += 1;
   }
   return candidate;
+};
+
+const validateDependencyChange = (tasks, taskId, nextDepends) => {
+  const target = tasks.find((task) => task.id === taskId);
+  if (!target) {
+    return { ok: false, message: "Task was not found." };
+  }
+
+  const validDependencyNames = new Set(
+    tasks
+      .filter((task) => task.id !== taskId)
+      .map((task) => task.name)
+      .filter(Boolean)
+  );
+  const requested = Array.isArray(nextDepends) ? nextDepends : [];
+  const cleaned = [];
+  const seen = new Set();
+
+  for (const rawName of requested) {
+    const name = String(rawName || "").trim();
+    if (!name || seen.has(name)) continue;
+    if (name === target.name) {
+      return {
+        ok: false,
+        message: "A task cannot depend on itself.",
+      };
+    }
+    if (!validDependencyNames.has(name)) {
+      return {
+        ok: false,
+        message: `"${name}" is not a valid dependency for this task.`,
+      };
+    }
+    seen.add(name);
+    cleaned.push(name);
+  }
+
+  const nextTasks = tasks.map((task) =>
+    task.id === taskId ? { ...task, depends_on: cleaned } : task
+  );
+  const cycle = detectCycleDetails(nextTasks);
+  if (cycle.hasCycle) {
+    return {
+      ok: false,
+      message:
+        "This dependency creates a circular chain. Remove one dependency before saving.",
+    };
+  }
+
+  return { ok: true, tasks: nextTasks };
 };
 
 const isBlockedStatus = (status) =>
@@ -179,16 +217,48 @@ export default function GeneratedTasksModal({
   const cycleWarning = cycleDetails.hasCycle
     ? "Schedule conflict: circular dependency detected."
     : "";
-  const conflictIds = useMemo(() => {
-    if (!cycleDetails.hasCycle) return new Set();
+  const missingDependencyIds = useMemo(() => {
     const ids = new Set();
+    scheduledTasks.forEach((task) => {
+      if (Array.isArray(task.missing_dependencies) && task.missing_dependencies.length) {
+        ids.add(task.id);
+      }
+    });
+    return ids;
+  }, [scheduledTasks]);
+  const dependencyOrderIssueIds = useMemo(() => {
+    const ids = new Set();
+    const indexByName = new Map();
+    tasks.forEach((task, index) => {
+      if (task?.name) {
+        indexByName.set(task.name, index);
+      }
+    });
+    tasks.forEach((task, index) => {
+      const dependencies = Array.isArray(task?.depends_on) ? task.depends_on : [];
+      const hasLaterDependency = dependencies.some((dependencyName) => {
+        const dependencyIndex = indexByName.get(dependencyName);
+        return Number.isFinite(dependencyIndex) && dependencyIndex > index;
+      });
+      if (hasLaterDependency) {
+        ids.add(task.id);
+      }
+    });
+    return ids;
+  }, [tasks]);
+  const conflictIds = useMemo(() => {
+    const ids = new Set([...missingDependencyIds, ...dependencyOrderIssueIds]);
+    if (!cycleDetails.hasCycle) return ids;
     tasks.forEach((task) => {
       if (cycleDetails.cycleNodes.has(task.name)) {
         ids.add(task.id);
       }
     });
     return ids;
-  }, [cycleDetails, tasks]);
+  }, [cycleDetails, dependencyOrderIssueIds, missingDependencyIds, tasks]);
+  const dependencyOrderWarning = dependencyOrderIssueIds.size
+    ? "Dependency order issue: one or more tasks appear before their prerequisite task."
+    : "";
 
   const dependencyHighlightIds = useMemo(() => {
     if (!hoveredDependency) return new Set();
@@ -429,27 +499,41 @@ export default function GeneratedTasksModal({
   };
 
   const handleDependenciesChange = (taskId, nextDepends) => {
-    setTasks((prev) =>
-      prev.map((task) =>
-        task.id === taskId ? { ...task, depends_on: nextDepends } : task
-      )
-    );
+    const validation = validateDependencyChange(tasks, taskId, nextDepends);
+    if (!validation.ok) {
+      showAlert({
+        type: "error",
+        tone: "danger",
+        title: "Invalid dependency",
+        message: validation.message,
+      });
+      return;
+    }
+    setTasks(validation.tasks);
   };
 
   const handleDependencyDrop = (sourceId, targetId) => {
     if (sourceId === targetId) return;
-    setTasks((prev) => {
-      const sourceTask = prev.find((task) => task.id === sourceId);
-      const targetTask = prev.find((task) => task.id === targetId);
-      if (!sourceTask || !targetTask) return prev;
-      const nextDepends = new Set(sourceTask.depends_on || []);
-      nextDepends.add(targetTask.name);
-      return prev.map((task) =>
-        task.id === sourceId
-          ? { ...task, depends_on: Array.from(nextDepends) }
-          : task
-      );
-    });
+    const sourceTask = tasks.find((task) => task.id === sourceId);
+    const targetTask = tasks.find((task) => task.id === targetId);
+    if (!sourceTask || !targetTask) return;
+    const nextDepends = new Set(sourceTask.depends_on || []);
+    nextDepends.add(targetTask.name);
+    const validation = validateDependencyChange(
+      tasks,
+      sourceId,
+      Array.from(nextDepends)
+    );
+    if (!validation.ok) {
+      showAlert({
+        type: "error",
+        tone: "danger",
+        title: "Invalid dependency",
+        message: validation.message,
+      });
+      return;
+    }
+    setTasks(validation.tasks);
   };
 
   const handleSkillsChange = (taskId, nextSkills) => {
@@ -462,7 +546,7 @@ export default function GeneratedTasksModal({
 
 
   const handleReorder = (sourceId, targetId) => {
-    setTasks((prev) => applyOrderDependencies(moveTask(prev, sourceId, targetId)));
+    setTasks((prev) => moveTask(prev, sourceId, targetId));
   };
 
   const handleAddTask = () => {
@@ -754,9 +838,16 @@ export default function GeneratedTasksModal({
                 <span>{cycleWarning}</span>
               </div>
             )}
+            {!cycleWarning && dependencyOrderWarning ? (
+              <div className="planner-inline-alert">
+                <AlertTriangle size={16} />
+                <span>{dependencyOrderWarning}</span>
+              </div>
+            ) : null}
             <TimelinePreview
               tasks={scheduledTasks}
               conflictIds={conflictIds}
+              missingDependencyIds={missingDependencyIds}
               highlightIds={timelineHighlightIds}
               blockedIds={blockedTimelineIds}
               delayedIds={delayedTimelineIds}

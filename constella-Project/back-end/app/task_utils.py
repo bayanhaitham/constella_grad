@@ -166,6 +166,24 @@ def working_days_left(deadline: Any, today: Optional[date] = None) -> int:
     return max(1, days)
 
 
+def _working_days_between(start: Any, end: Any, today: Optional[date] = None) -> list[date]:
+    current = today or date.today()
+    start_date = _as_date(start) or current
+    end_date = _as_date(end)
+    if end_date is None:
+        end_date = start_date
+    cursor = max(current, start_date)
+    if end_date < cursor:
+        return [cursor]
+
+    days: list[date] = []
+    while cursor <= end_date:
+        if cursor.weekday() < 5:
+            days.append(cursor)
+        cursor += timedelta(days=1)
+    return days or [max(current, start_date)]
+
+
 def workload_status(total_daily_workload: float) -> str:
     """Classify the daily effort required to meet all active task deadlines."""
     if total_daily_workload < 4.0:
@@ -182,14 +200,53 @@ def calculate_employee_workload(
     return calculate_employee_workload_details(cur, employee_id, today=today)
 
 
+def project_workload_with_additional_task(
+    workload: dict[str, Any],
+    task_daily_hours: float,
+    start: Any = None,
+    deadline: Any = None,
+    duration_days: Any = 1,
+    today: Optional[date] = None,
+) -> float:
+    """Return projected peak daily workload if another task is assigned.
+
+    Existing workload is expected to come from calculate_employee_workload* and
+    contains a per-day load curve. The added task only increases days where its
+    schedule overlaps.
+    """
+    daily_loads: dict[date, float] = {}
+    for item in workload.get("daily_loads") or []:
+        day = _as_date(item.get("date") if isinstance(item, dict) else None)
+        if day is None:
+            continue
+        try:
+            daily_loads[day] = float(item.get("hours") or 0.0)
+        except (TypeError, ValueError):
+            daily_loads[day] = 0.0
+
+    task_start = _as_date(start) or (today or date.today())
+    task_deadline = _as_date(deadline)
+    if task_deadline is None:
+        try:
+            duration = max(1, ceil(float(duration_days or 1)))
+        except (TypeError, ValueError):
+            duration = 1
+        task_deadline = task_start + timedelta(days=duration - 1)
+
+    for active_day in _working_days_between(task_start, task_deadline, today=today):
+        daily_loads[active_day] = daily_loads.get(active_day, 0.0) + float(task_daily_hours or 0.0)
+
+    return round(max(daily_loads.values(), default=0.0), 2)
+
+
 def calculate_employee_workload_details(
     cur, employee_id: Any, today: Optional[date] = None
 ) -> dict[str, Any]:
     """Return workload totals plus the calculation inputs for every active task.
 
-    Estimated hours fall back to duration_days * 8. Missing progress is zero and
-    Missing deadlines use the task's remaining planned duration. Past deadlines
-    are treated as one remaining working day.
+    Estimated hours fall back to duration_days * 8. Missing progress is zero.
+    Each task's remaining work is spread over its remaining working days. The
+    employee workload is the highest daily overlap across the active schedule.
     """
     task_columns = get_table_columns(cur, "task")
     employee_task_columns = get_table_columns(cur, "employee_task")
@@ -201,6 +258,7 @@ def calculate_employee_workload_details(
             "status": "Available",
             "busy_status": "Available",
             "tasks": [],
+            "daily_loads": [],
         }
 
     task_name_column = get_task_name_column(task_columns)
@@ -210,6 +268,7 @@ def calculate_employee_workload_details(
     duration_expr = "t.duration_days" if "duration_days" in task_columns else "1"
     progress_expr = "t.progress_percent" if "progress_percent" in task_columns else "0"
     deadline_expr = "t.deadline" if "deadline" in task_columns else "NULL"
+    start_expr = "t.start_date" if "start_date" in task_columns else "NULL"
     active_filter = (
         "COALESCE(LOWER(t.status::text), '') NOT IN "
         "('completed', 'complete', 'done', 'closed')"
@@ -239,7 +298,8 @@ def calculate_employee_workload_details(
                {estimated_expr} AS estimated_hours,
                {duration_expr} AS duration_days,
                {progress_expr} AS progress_percent,
-               {deadline_expr} AS deadline
+               {deadline_expr} AS deadline,
+               {start_expr} AS start_date
         FROM employee_task et
         JOIN task t ON t.task_id = et.task_id
         {project_join}
@@ -250,9 +310,17 @@ def calculate_employee_workload_details(
         (str(employee_id),),
     )
 
-    total_daily_workload = 0.0
+    daily_loads: dict[date, float] = {}
     task_breakdown = []
-    for task_id, task_name, estimated_hours, duration_days, progress_percent, deadline in cur.fetchall():
+    for (
+        task_id,
+        task_name,
+        estimated_hours,
+        duration_days,
+        progress_percent,
+        deadline,
+        start_date,
+    ) in cur.fetchall():
         try:
             duration = max(1.0, float(duration_days or 1))
         except (TypeError, ValueError):
@@ -268,14 +336,15 @@ def calculate_employee_workload_details(
 
         remaining_fraction = 1.0 - progress / 100.0
         remaining_hours = max(0.0, hours) * remaining_fraction
-        if _as_date(deadline) is None:
-            # A missing deadline does not mean all remaining work is due today.
-            # Use the remaining portion of the planned task duration instead.
-            days_left = max(1, ceil(duration * remaining_fraction))
-        else:
-            days_left = working_days_left(deadline, today=today)
+        task_start = _as_date(start_date) or (today or date.today())
+        task_deadline = _as_date(deadline)
+        if task_deadline is None:
+            task_deadline = task_start + timedelta(days=max(0, ceil(duration) - 1))
+        active_days = _working_days_between(task_start, task_deadline, today=today)
+        days_left = max(1, len(active_days))
         daily_hours_needed = remaining_hours / days_left
-        total_daily_workload += daily_hours_needed
+        for active_day in active_days:
+            daily_loads[active_day] = daily_loads.get(active_day, 0.0) + daily_hours_needed
         task_breakdown.append(
             {
                 "task_id": task_id,
@@ -289,11 +358,16 @@ def calculate_employee_workload_details(
                 "remaining_hours": round(remaining_hours, 2),
                 "working_days_left": days_left,
                 "daily_hours_needed": round(daily_hours_needed, 2),
+                "start_date": task_start.isoformat() if task_start else None,
                 "deadline": deadline.isoformat() if hasattr(deadline, "isoformat") else deadline,
             }
         )
 
-    rounded_workload = round(total_daily_workload, 2)
+    rounded_workload = round(max(daily_loads.values(), default=0.0), 2)
+    daily_load_breakdown = [
+        {"date": day.isoformat(), "hours": round(hours, 2)}
+        for day, hours in sorted(daily_loads.items())
+    ]
     status = workload_status(rounded_workload)
     return {
         "total_daily_workload": rounded_workload,
@@ -301,4 +375,5 @@ def calculate_employee_workload_details(
         "status": status,
         "busy_status": status,
         "tasks": task_breakdown,
+        "daily_loads": daily_load_breakdown,
     }

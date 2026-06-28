@@ -16,6 +16,11 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+const toFloat = (value, fallback = 0) => {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
 const buildTaskItems = (data, analysisTasks = []) => {
   const taskMap = new Map((analysisTasks || []).map((task) => [task?.name || "", task]));
   const map = new Map();
@@ -88,6 +93,9 @@ const buildTaskItems = (data, analysisTasks = []) => {
       const duration = Math.max(1, toNumber(task.duration_days, 1));
       item.end_day = item.start_day + duration;
     }
+    const duration = Math.max(1, toNumber(task.duration_days, item.end_day - item.start_day || 1));
+    item.duration_days = duration;
+    item.estimated_hours = Math.max(0.5, toFloat(task.estimated_hours, duration * 8));
   });
 
   return Array.from(map.values())
@@ -137,6 +145,11 @@ const buildTaskItems = (data, analysisTasks = []) => {
           memberDetails[0]?.id || `unassigned::${item.name}`,
         start_day: start,
         end_day: end,
+        duration_days: Math.max(1, toNumber(item.duration_days, end - start || 1)),
+        estimated_hours: Math.max(
+          0.5,
+          toFloat(item.estimated_hours, Math.max(1, end - start || 1) * 8)
+        ),
         matchedSkills: Array.from(matched),
         missingSkills: Array.from(missing),
         bestMatch,

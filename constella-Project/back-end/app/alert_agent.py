@@ -26,7 +26,7 @@ TIMELINE_ALERT_TYPES = (
 WORKLOAD_ALERT_TYPES = ("burnout_warning",)
 MANAGED_ALERT_TYPES = DEADLINE_ALERT_TYPES + TIMELINE_ALERT_TYPES + WORKLOAD_ALERT_TYPES
 COMPLETED_TASK_STATUSES = {"done", "completed", "complete", "closed"}
-FINISHED_PROJECT_STATUSES = {"completed", "complete", "done", "closed", "cancelled"}
+FINISHED_PROJECT_STATUSES = {"archived", "completed", "complete", "done", "closed", "cancelled"}
 AUTO_STARTABLE_TASK_STATUSES = {"not started", "todo", "to do", "pending"}
 IN_PROGRESS_TASK_STATUS = "In Progress"
 DELAYED_TASK_STATUS = "Delayed"
@@ -181,6 +181,24 @@ def _get_employee_link_column(columns: set[str]) -> str | None:
     return None
 
 
+def _load_existing_employee_ids(cur, employee_ids: List[Any]) -> set[str]:
+    normalized = sorted({str(value).strip() for value in employee_ids or [] if str(value or "").strip()})
+    if not normalized:
+        return set()
+    employee_columns = _get_table_columns(cur, "employee")
+    if "employee_id" not in employee_columns:
+        return set()
+    cur.execute(
+        """
+        SELECT employee_id::text
+        FROM employee
+        WHERE employee_id::text = ANY(%s)
+        """,
+        (normalized,),
+    )
+    return {str(row[0]) for row in cur.fetchall() if row and row[0] is not None}
+
+
 def _get_dependency_column(dep_columns: set[str]) -> str | None:
     for column in (
         "dependent_on_task_id",
@@ -242,7 +260,7 @@ def _load_timeline_tasks(cur, project_id: int | None = None) -> Dict[int, Dict[s
 
     project_status_filter = ""
     if "status" in project_columns:
-        project_status_filter = " AND COALESCE(LOWER(p.status::text), 'active') NOT IN ('completed', 'complete', 'done', 'closed', 'cancelled')"
+        project_status_filter = " AND COALESCE(LOWER(p.status::text), 'active') NOT IN ('archived', 'completed', 'complete', 'done', 'closed', 'cancelled')"
 
     query = f"""
         SELECT {", ".join(select_cols)}
@@ -338,13 +356,16 @@ def _load_task_assignees(cur, task_ids: List[int]) -> Dict[int, List[str]]:
 
     employee_task_columns = _get_table_columns(cur, "employee_task")
     employee_task_employee_col = _get_employee_link_column(employee_task_columns)
-    if "task_id" in employee_task_columns and employee_task_employee_col:
+    employee_columns = _get_table_columns(cur, "employee")
+    if "task_id" in employee_task_columns and employee_task_employee_col and "employee_id" in employee_columns:
         cur.execute(
             f"""
-            SELECT task_id, {employee_task_employee_col}
+            SELECT et.task_id, e.employee_id::text
             FROM employee_task
-            WHERE task_id = ANY(%s)
-            ORDER BY task_id, {employee_task_employee_col}
+            et
+            JOIN employee e ON e.employee_id::text = et.{employee_task_employee_col}::text
+            WHERE et.task_id = ANY(%s)
+            ORDER BY et.task_id, e.employee_id
             """,
             (task_ids,),
         )
@@ -377,6 +398,14 @@ def _load_task_assignees(cur, task_ids: List[int]) -> Dict[int, List[str]]:
             employee_id = str(owner_employee_id)
             if task_id in assignees and employee_id not in assignees[task_id]:
                 assignees[task_id].append(employee_id)
+    owner_ids = [employee_id for values in assignees.values() for employee_id in values]
+    existing_ids = _load_existing_employee_ids(cur, owner_ids)
+    if existing_ids:
+        for task_id, values in assignees.items():
+            assignees[task_id] = [employee_id for employee_id in values if employee_id in existing_ids]
+    else:
+        for task_id in assignees:
+            assignees[task_id] = []
     return assignees
 
 
@@ -600,7 +629,7 @@ def load_deadline_context_node(state: AlertAgentState) -> AlertAgentState:
         if "project_id" in project_columns:
             project_join = "JOIN project p ON p.project_id = t.project_id"
             if "status" in project_columns:
-                project_filter = "AND COALESCE(LOWER(p.status::text), 'active') NOT IN ('completed', 'complete', 'done', 'closed', 'cancelled')"
+                project_filter = "AND COALESCE(LOWER(p.status::text), 'active') NOT IN ('archived', 'completed', 'complete', 'done', 'closed', 'cancelled')"
 
         task_query = f"""
             SELECT t.task_id,
@@ -825,7 +854,7 @@ def detect_burnout_alerts_node(state: AlertAgentState) -> AlertAgentState:
             if "status" in project_columns:
                 project_filter = (
                     "AND COALESCE(LOWER(p.status::text), 'active') NOT IN "
-                    "('completed', 'complete', 'done', 'closed', 'cancelled')"
+                    "('archived', 'completed', 'complete', 'done', 'closed', 'cancelled')"
                 )
 
         workload_project_filter = ""
@@ -945,8 +974,20 @@ def persist_deadline_alerts_node(state: AlertAgentState) -> AlertAgentState:
         alert_columns = _get_table_columns(cur, "alert")
         open_condition = _open_alert_condition(alert_columns)
         allowed_alert_types = _get_allowed_alert_types(cur)
+        valid_employee_ids = _load_existing_employee_ids(
+            cur,
+            [candidate.get("employee_id") for candidate in candidates if isinstance(candidate, dict)],
+        )
         for candidate in candidates:
             alert = AlertCandidate(**candidate)
+            if str(alert.employee_id) not in valid_employee_ids:
+                LOGGER.warning(
+                    "Skipping alert for missing employee_id=%s task_id=%s project_id=%s",
+                    alert.employee_id,
+                    alert.task_id,
+                    alert.project_id,
+                )
+                continue
             stored_alert_type = _resolve_alert_type(alert.alert_type, allowed_alert_types)
             if not stored_alert_type:
                 continue

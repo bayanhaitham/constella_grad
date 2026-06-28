@@ -9,20 +9,42 @@ const STATUS_TONE = {
 
 export default function TeamWorkload({ members }) {
   const team = Array.isArray(members) ? members : [];
+  const activeTeam = team
+    .filter((member) => {
+      const tasks = Array.isArray(member?.workload_tasks) ? member.workload_tasks : [];
+      return tasks.length > 0 || safeNumber(member?.workload_hours) > 0;
+    })
+    .sort((left, right) => {
+      const leftHours = safeNumber(left?.workload_hours);
+      const rightHours = safeNumber(right?.workload_hours);
+      if (rightHours !== leftHours) return rightHours - leftHours;
+      return String(left?.name || "").localeCompare(String(right?.name || ""));
+    });
+  const visibleTeam = activeTeam.slice(0, 6);
+  const hiddenIdleCount = Math.max(0, team.length - activeTeam.length);
+  const hiddenActiveCount = Math.max(0, activeTeam.length - visibleTeam.length);
 
   return (
     <section className="co-panel" aria-labelledby="team-workload-title">
-      <div className="co-section-heading">
-        <h2 id="team-workload-title">Team Workload</h2>
-        <p>Required daily hours based on remaining effort and working days to each deadline.</p>
+      <div className="co-section-heading co-section-heading-row">
+        <div>
+          <h2 id="team-workload-title">Team Workload</h2>
+          <p>Peak daily load per employee based on overlapping active task schedules.</p>
+        </div>
+        <span className="co-section-count">
+          {activeTeam.length} active · {hiddenIdleCount} idle
+        </span>
       </div>
-      {team.length ? (
+      {visibleTeam.length ? (
         <div className="co-workload-list">
-          {team.map((member) => {
+          {visibleTeam.map((member) => {
             const status = member?.workload_status || "Healthy";
             const tone = STATUS_TONE[status] || "healthy";
             const tasks = Array.isArray(member?.workload_tasks)
               ? member.workload_tasks
+              : [];
+            const dailyLoads = Array.isArray(member?.workload_daily_loads)
+              ? member.workload_daily_loads
               : [];
             return (
               <details
@@ -49,8 +71,30 @@ export default function TeamWorkload({ members }) {
                 </summary>
                 <div className="co-workload-breakdown">
                   <p className="co-workload-formula">
-                    Required hours/day = remaining hours ÷ working days left
+                    Workload = highest daily total after overlapping each assigned task by day.
                   </p>
+                  {dailyLoads.length ? (
+                    <div className="co-workload-table-wrap">
+                      <table className="co-workload-table">
+                        <thead>
+                          <tr>
+                            <th>Day</th>
+                            <th>Total scheduled load</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {dailyLoads.map((day) => (
+                            <tr key={day.date}>
+                              <td>{formatDate(day.date)}</td>
+                              <td>
+                                <strong>{safeNumber(day.hours).toFixed(2)} h</strong>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
                   <div className="co-workload-table-wrap">
                     <table className="co-workload-table">
                       <thead>
@@ -60,8 +104,8 @@ export default function TeamWorkload({ members }) {
                           <th>Progress</th>
                           <th>Remaining</th>
                           <th>Deadline</th>
-                          <th>Days left</th>
-                          <th>Needed/day</th>
+                          <th>Active days</th>
+                          <th>Per active day</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -95,10 +139,16 @@ export default function TeamWorkload({ members }) {
               </details>
             );
           })}
+          {hiddenActiveCount > 0 ? (
+            <p className="co-section-note">
+              {hiddenActiveCount} more active team member
+              {hiddenActiveCount === 1 ? "" : "s"} hidden. Open Projects for the full staffing view.
+            </p>
+          ) : null}
         </div>
       ) : (
         <DashboardEmptyState title="No active team workload.">
-          Employees with active assigned tasks will appear here.
+          No employees currently have active scheduled work.
         </DashboardEmptyState>
       )}
     </section>

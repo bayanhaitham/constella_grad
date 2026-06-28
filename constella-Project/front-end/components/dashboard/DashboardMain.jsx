@@ -5,6 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, Archive, BookOpen, FileText, RotateCcw } from "lucide-react";
 import { apiClient } from "../../lib/apiClient";
 import { useSessionUser } from "../../lib/auth-client";
+import { getSkillName } from "../../lib/planning";
 import { isProjectManager } from "../../lib/permissions";
 import {
   ProjectAnalysisModal,
@@ -359,6 +360,48 @@ export default function DashboardMain() {
     setIsResultOpen(true);
   };
 
+  const handleSaveAnalyzedProject = useCallback(
+    async (updated) => {
+      if (!isManager) {
+        throw new Error("Only project managers can create projects.");
+      }
+
+      const projectName = String(updated?.project_name || "").trim();
+      if (!projectName) {
+        throw new Error("Project name is required.");
+      }
+
+      const requestedTeamSize = Number.parseInt(
+        updated?.requested_team_size ?? updated?.analysis?.requested_team_size,
+        10
+      );
+      const payload = {
+        name: projectName,
+        description: String(updated?.description || "").trim(),
+        requested_team_size: Number.isFinite(requestedTeamSize)
+          ? requestedTeamSize
+          : null,
+        tasks: (updated?.analysis?.tasks || []).map((task) => ({
+          ...task,
+          skills: (task?.skills || []).map(getSkillName).filter(Boolean),
+        })),
+      };
+
+      const saved = await apiClient("/projects/save", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+      setAnalysisResult((current) => ({
+        ...(current || updated),
+        ...updated,
+        project_id: saved?.project_id,
+      }));
+      await loadDashboard();
+    },
+    [isManager, loadDashboard]
+  );
+
   const handleRestoreArchivedProject = useCallback(
     async (projectId) => {
       if (!projectId) return;
@@ -405,7 +448,7 @@ export default function DashboardMain() {
           setAnalysisResult(null);
         }}
         analysis={analysisResult}
-        onSave={(updated) => setAnalysisResult(updated)}
+        onSave={handleSaveAnalyzedProject}
       />
     </>
   );

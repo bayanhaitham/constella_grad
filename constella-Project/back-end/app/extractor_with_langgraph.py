@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from io import BytesIO
 from typing import Any, Dict, List, Literal, TypedDict, cast
+import logging
 import os
 import re
+from time import perf_counter
 
 from .common_imports import (
     BaseModel,
@@ -24,6 +26,7 @@ from .common_imports import (
 
 load_env()
 llm = make_llm(temperature=0)
+LOGGER = logging.getLogger("uvicorn.error")
 
 SkillCategory = Literal["hard_skill", "soft_skill", "tool_tech", "language"]
 SkillLevel = Literal["Junior", "Mid-Level", "Senior", "Expert", "Unknown"]
@@ -1134,22 +1137,46 @@ def _reflect_and_validate_skills(initial_skills: dict, cv_text: str) -> dict:
 
 def extraction_node(state: GraphState):
     cv_text = state["cv_text"]
+    started = perf_counter()
     prompt = _make_extraction_prompt()
     chain = prompt | llm.with_structured_output(SkillsExtraction)
-    result = chain.invoke({"cv_text": cv_text})
-    return {"initial_skills": _normalize_and_balance_payload(_model_to_dict(result), cv_text)}
+    try:
+        result = chain.invoke({"cv_text": cv_text})
+        return {"initial_skills": _normalize_and_balance_payload(_model_to_dict(result), cv_text)}
+    finally:
+        LOGGER.info(
+            "CV extractor timing stage=llm_extract duration_ms=%s text_chars=%s",
+            round((perf_counter() - started) * 1000),
+            len(cv_text),
+        )
 
 
 def reflection_node(state: GraphState):
     cv_text = state["cv_text"]
     initial_skills = state["initial_skills"]
-    return {"refined_skills": _reflect_and_validate_skills(initial_skills, cv_text)}
+    started = perf_counter()
+    try:
+        return {"refined_skills": _reflect_and_validate_skills(initial_skills, cv_text)}
+    finally:
+        LOGGER.info(
+            "CV extractor timing stage=reflect_validate duration_ms=%s text_chars=%s",
+            round((perf_counter() - started) * 1000),
+            len(cv_text),
+        )
 
 
 def summary_node(state: GraphState):
     cv_text = state["cv_text"]
     refined_skills = state["refined_skills"]
-    return {"final_summary": _summary_from_flat_payload(refined_skills, cv_text)}
+    started = perf_counter()
+    try:
+        return {"final_summary": _summary_from_flat_payload(refined_skills, cv_text)}
+    finally:
+        LOGGER.info(
+            "CV extractor timing stage=summarize duration_ms=%s text_chars=%s",
+            round((perf_counter() - started) * 1000),
+            len(cv_text),
+        )
 
 
 workflow = StateGraph(GraphState)
@@ -1164,34 +1191,55 @@ app = workflow.compile()
 
 
 def _load_cv_text_from_bytes(file_bytes: bytes, filename: str) -> str:
+    started = perf_counter()
     ext = os.path.splitext(filename)[1].lower()
-    if ext == ".pdf":
-        pdf_bytes = file_bytes
-        header_index = pdf_bytes.find(b"%PDF")
-        if header_index > 0:
-            pdf_bytes = pdf_bytes[header_index:]
-        if header_index < 0:
-            raise RuntimeError(
-                "This file is named as a PDF, but it does not contain a valid PDF header. "
-                "Please export it again as PDF or upload DOCX/TXT."
-            )
-        try:
-            reader = PdfReader(BytesIO(pdf_bytes))
-            return "\n".join([page.extract_text() or "" for page in reader.pages])
-        except Exception as exc:
-            raise RuntimeError(
-                "Could not read this PDF. It may be corrupted, encrypted, or scanned as an image. "
-                "Please export it again as PDF or upload DOCX/TXT."
-            ) from exc
-    if ext in (".docx", ".doc"):
-        doc = Document(BytesIO(file_bytes))
-        return "\n".join([p.text for p in doc.paragraphs])
-    if ext == ".txt":
-        return file_bytes.decode("utf-8", errors="ignore")
-    raise RuntimeError("Unsupported file type. Use PDF, DOCX, or TXT.")
+    page_count = None
+    paragraph_count = None
+    text = ""
+    try:
+        if ext == ".pdf":
+            pdf_bytes = file_bytes
+            header_index = pdf_bytes.find(b"%PDF")
+            if header_index > 0:
+                pdf_bytes = pdf_bytes[header_index:]
+            if header_index < 0:
+                raise RuntimeError(
+                    "This file is named as a PDF, but it does not contain a valid PDF header. "
+                    "Please export it again as PDF or upload DOCX/TXT."
+                )
+            try:
+                reader = PdfReader(BytesIO(pdf_bytes))
+                page_count = len(reader.pages)
+                text = "\n".join([page.extract_text() or "" for page in reader.pages])
+            except Exception as exc:
+                raise RuntimeError(
+                    "Could not read this PDF. It may be corrupted, encrypted, or scanned as an image. "
+                    "Please export it again as PDF or upload DOCX/TXT."
+                ) from exc
+        elif ext in (".docx", ".doc"):
+            doc = Document(BytesIO(file_bytes))
+            paragraph_count = len(doc.paragraphs)
+            text = "\n".join([p.text for p in doc.paragraphs])
+        elif ext == ".txt":
+            text = file_bytes.decode("utf-8", errors="ignore")
+        else:
+            raise RuntimeError("Unsupported file type. Use PDF, DOCX, or TXT.")
+        return text
+    finally:
+        LOGGER.info(
+            "CV extractor timing stage=parse_file duration_ms=%s filename=%s ext=%s file_bytes=%s text_chars=%s pages=%s paragraphs=%s",
+            round((perf_counter() - started) * 1000),
+            filename,
+            ext or "none",
+            len(file_bytes or b""),
+            len(text or ""),
+            page_count,
+            paragraph_count,
+        )
 
 
 def extract_skills_from_bytes(file_bytes: bytes, filename: str) -> dict:
+    total_started = perf_counter()
     cv_text = _load_cv_text_from_bytes(file_bytes, filename)
     if not cv_text.strip():
         raise RuntimeError("Could not extract text from the uploaded file.")
@@ -1208,9 +1256,22 @@ def extract_skills_from_bytes(file_bytes: bytes, filename: str) -> dict:
             "initial_extraction": {"skills": []},
             "refined_extraction": {"skills": []},
             "fallback": "rate_limited",
+            "timing": {
+                "total_ms": round((perf_counter() - total_started) * 1000),
+                "text_chars": len(cv_text),
+            },
         }
-    return {
+    payload = {
         "summary": final_state.get("final_summary", {}),
         "initial_extraction": final_state.get("initial_skills", {}),
         "refined_extraction": final_state.get("refined_skills", {}),
     }
+    total_ms = round((perf_counter() - total_started) * 1000)
+    payload["timing"] = {"total_ms": total_ms, "text_chars": len(cv_text)}
+    LOGGER.info(
+        "CV extractor timing stage=total duration_ms=%s filename=%s text_chars=%s",
+        total_ms,
+        filename,
+        len(cv_text),
+    )
+    return payload

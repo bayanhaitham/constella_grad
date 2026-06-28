@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle, CloudUpload, FileText, Loader2, X } from "lucide-react";
+import { CheckCircle, CloudUpload, FileText, Loader2, Users, X } from "lucide-react";
 import { apiClient } from "../../lib/apiClient";
 import GeneratedTasksModal from "./generated-tasks/GeneratedTasksModal";
 
@@ -15,6 +15,8 @@ const DURATION_PRESETS = [
   { label: "1 mo", value: 30 },
   { label: "2 mo", value: 60 },
 ];
+
+const TEAM_SIZE_PRESETS = [3, 4, 5, 6];
 
 const BRIEF_OPTIONS = [
   {
@@ -242,6 +244,53 @@ function DurationSelector({
   );
 }
 
+function TeamSizeSelector({ value, onChange, disabled }) {
+  const parsedValue = Number.parseInt(value, 10);
+  return (
+    <div className="ws-team-size-card">
+      <div className="ws-team-size-head">
+        <span className="ws-team-size-icon" aria-hidden="true">
+          <Users size={18} />
+        </span>
+        <div>
+          <p className="ws-wizard-title">Target team size</p>
+          <p className="ws-wizard-subtitle">
+            Team Builder will try to build the team with this number of employees.
+          </p>
+        </div>
+      </div>
+      <div className="ws-team-size-row">
+        <div className="ws-duration-input">
+          <input
+            className="ws-duration-input-field"
+            type="number"
+            min="1"
+            max="50"
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            disabled={disabled}
+            aria-label="Target team size"
+          />
+          <span className="ws-duration-unit">employees</span>
+        </div>
+        <div className="ws-duration-chips">
+          {TEAM_SIZE_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className={`ws-duration-chip${parsedValue === preset ? " is-active" : ""}`}
+              onClick={() => onChange(String(preset))}
+              disabled={disabled}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
   const [step, setStep] = useState(1);
   const [briefType, setBriefType] = useState("text");
@@ -250,6 +299,7 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
   const [shortDescription, setShortDescription] = useState("");
   const [durationMode, setDurationMode] = useState("auto");
   const [durationDays, setDurationDays] = useState("");
+  const [teamSize, setTeamSize] = useState("3");
   const [projectFile, setProjectFile] = useState(null);
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -357,6 +407,7 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
     setShortDescription("");
     setDurationMode("auto");
     setDurationDays("");
+    setTeamSize("3");
     setProjectFile(null);
     setError("");
   };
@@ -393,11 +444,18 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
     ? hasPdfFile && isShortDescriptionValid
     : isAgentDescriptionValid;
   const durationValue = Number.parseInt(durationDays, 10);
+  const teamSizeValue = Number.parseInt(teamSize, 10);
   const isDurationValid =
     durationMode === "auto" ||
     (Number.isFinite(durationValue) && durationValue > 0);
+  const isTeamSizeValid =
+    Number.isFinite(teamSizeValue) && teamSizeValue >= 1 && teamSizeValue <= 50;
   const canProceed =
-    step === 1 ? isProjectNameValid : step === 2 ? isStep2Valid : isDurationValid;
+    step === 1
+      ? isProjectNameValid
+      : step === 2
+        ? isStep2Valid
+        : isDurationValid && isTeamSizeValid;
 
   const handleNext = () => {
     if (step === 1 && !isProjectNameValid) {
@@ -424,7 +482,7 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
   const handleSubmit = async () => {
     setError("");
     setIsLoaderSuccess(false);
-    if (!isProjectNameValid || !isStep2Valid || !isDurationValid) {
+    if (!isProjectNameValid || !isStep2Valid || !isDurationValid || !isTeamSizeValid) {
       setError("Please complete the required fields.");
       return;
     }
@@ -438,6 +496,7 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
       shortDescription: shortDescription.trim(),
       durationMode,
       durationDays: Number.isFinite(durationValue) ? durationValue : null,
+      requestedTeamSize: teamSizeValue,
     };
 
     formData.append("name", wizardPayload.name);
@@ -481,6 +540,7 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
       onComplete?.({
         ...data,
         description: resolvedDescription,
+        requested_team_size: wizardPayload.requestedTeamSize,
       });
       if (successCloseRef.current) {
         clearTimeout(successCloseRef.current);
@@ -536,7 +596,7 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
       resizeObserver.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [isVisible, step, briefType, durationMode, error, projectFile]);
+  }, [isVisible, step, briefType, durationMode, error, projectFile, teamSize]);
 
   const handleModalKeyDown = (event) => {
     if (!modalRef.current) return;
@@ -722,9 +782,9 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
             <StepPanel isActive={step === 3}>
               <div className="ws-wizard-stack">
                 <div className="ws-wizard-header">
-                  <p className="ws-wizard-title">Timeline</p>
+                  <p className="ws-wizard-title">Timeline and team</p>
                   <p className="ws-wizard-subtitle">
-                    Optional: set a duration or let the agent decide.
+                    Optional: set a duration, then choose the target team size.
                   </p>
                 </div>
                 <DurationSelector
@@ -736,6 +796,11 @@ export function ProjectAnalyzerModal({ open, onClose, onComplete }) {
                     setDurationDays(value);
                   }}
                   onPreset={handleDurationPreset}
+                  disabled={isSubmitting}
+                />
+                <TeamSizeSelector
+                  value={teamSize}
+                  onChange={setTeamSize}
                   disabled={isSubmitting}
                 />
               </div>

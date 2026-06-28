@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 export default function TimelinePreview({
   tasks,
   conflictIds = new Set(),
+  missingDependencyIds = new Set(),
   highlightIds = new Set(),
   blockedIds = new Set(),
   delayedIds = new Set(),
@@ -62,10 +63,12 @@ export default function TimelinePreview({
           const isBlocked = blockedIds.has(task.id);
           const isDelayed = delayedIds.has(task.id);
           const isBlockedDependency = blockedDependencyIds.has(task.id);
+          const hasDependencyIssue =
+            conflictIds.has(task.id) || missingDependencyIds.has(task.id);
           return (
             <div
               key={task.id}
-              className={`timeline-row${conflictIds.has(task.id) ? " is-conflict" : ""}${
+              className={`timeline-row${hasDependencyIssue ? " is-conflict" : ""}${
                 highlightIds.has(task.id) ? " is-highlighted" : ""
               }${isBlocked ? " is-blocked" : ""}${isDelayed ? " is-delayed" : ""}${
                 isBlockedDependency ? " is-blocked-dependent" : ""
@@ -74,6 +77,7 @@ export default function TimelinePreview({
               <div className="timeline-row-head">
                 <strong>{task.name}</strong>
                 <span className="timeline-row-meta">
+                  {hasDependencyIssue ? <small>Dependency issue</small> : null}
                   {isBlocked ? <small>Blocked</small> : null}
                   {isDelayed ? <small>Delayed</small> : null}
                   {isBlockedDependency ? <small>At risk</small> : null}

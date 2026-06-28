@@ -369,6 +369,9 @@ export default function TeamBuilderModal({
   useEffect(() => {
     if (!open) return;
     const storedTeam = project?.team;
+    const requestedSize =
+      toNumber(project?.requestedTeamSize, 0) ||
+      toNumber(project?.requested_team_size, 0);
     if (storedTeam?.team?.length || storedTeam?.unassigned_tasks?.length) {
       const normalized = normalizeTeamOutput(storedTeam, analysisTasks);
       const suggested = suggestedTeamSize(analysisTasks);
@@ -377,7 +380,7 @@ export default function TeamBuilderModal({
         readOnly
           ? Math.max(1, normalized.members.length)
           : Math.max(
-              suggested,
+              requestedSize || suggested,
               toNumber(storedTeam?.num_employees, 0),
               normalized.members.length
             )
@@ -394,11 +397,12 @@ export default function TeamBuilderModal({
       return;
     }
     const suggested = suggestedTeamSize(analysisTasks);
-    setTeamSize(suggested);
+    const initialSize = requestedSize || suggested;
+    setTeamSize(initialSize);
     setDraft(null);
     if (analysisTasks.length) {
       setError("");
-      handleBuild(suggested);
+      handleBuild(initialSize);
       return;
     }
     setError("Run the project analysis first to generate tasks.");

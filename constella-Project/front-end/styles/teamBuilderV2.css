@@ -630,8 +630,8 @@ body.tb2-modal-open {
 }
 
 .tb2-pill--busy {
-  background: rgba(248, 113, 113, 0.18);
-  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.4);
 }
 
 .tb2-pill--idle {

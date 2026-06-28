@@ -1,5 +1,11 @@
 "use client";
 
+import {
+  formatDailyHours,
+  getPlannedWorkloadStatus,
+  getWorkloadSummary,
+} from "./utils";
+
 export default function PeopleView({
   members,
   assignmentsByMember,
@@ -7,20 +13,6 @@ export default function PeopleView({
   showPrivateMetrics = true,
   onOpenPerson,
 }) {
-  const getWorkload = (member) => {
-    const hours = Number(member?.required_daily_hours || 0);
-    if (hours < 4) return { label: "Low", tone: "low" };
-    if (hours <= 7.5) return { label: "Balanced", tone: "balanced" };
-    return { label: "High", tone: "high" };
-  };
-
-  const getStatus = (member) => {
-    const status = member?.busy_status || "Available";
-    if (status === "Overloaded") return { label: status, tone: "busy" };
-    if (status === "Busy") return { label: status, tone: "busy" };
-    return { label: "Available", tone: "active" };
-  };
-
   const getAverageMatch = (assignments) => {
     if (!assignments.length) return 0;
     const total = assignments.reduce(
@@ -68,8 +60,8 @@ export default function PeopleView({
         {members.map((member) => {
           const assignments = assignmentsByMember.get(member.id) || [];
           const count = assignments.length;
-          const workload = getWorkload(member);
-          const status = getStatus(member);
+          const workload = getWorkloadSummary(assignments);
+          const status = getPlannedWorkloadStatus(member, workload);
           const averageMatch = getAverageMatch(assignments);
           const workStyleFit = getAverageWorkStyleFit(assignments);
           const workStyleLabel = member?.work_style_name || member?.work_style_type || "";
@@ -114,9 +106,13 @@ export default function PeopleView({
                   </span>
                   <span
                     className={`tb2-pill tb2-pill--${workload.tone} tb2-col-workload`}
-                    aria-label={`Workload ${workload.label}`}
+                    aria-label={`Workload ${workload.label}, ${formatDailyHours(
+                      workload.dailyHours
+                    )}`}
+                    title={`Planned workload: ${formatDailyHours(workload.dailyHours)}`}
                   >
-                    {workload.label}
+                    <span>{workload.label}</span>
+                    <small>{formatDailyHours(workload.dailyHours)}</small>
                   </span>
                   <span
                     className={`tb2-pill tb2-pill--${status.tone} tb2-col-status`}

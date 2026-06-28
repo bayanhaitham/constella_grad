@@ -183,6 +183,7 @@ class ProjectSaveRequest(BaseModel):
     name: str = Field(..., min_length=1)
     description: Optional[str] = ""
     budget: Optional[float] = None
+    requested_team_size: Optional[int] = Field(None, ge=1, le=50)
     tasks: Optional[List[ProjectTaskInput]] = None
 
 
@@ -358,8 +359,20 @@ def _project_select_clause(project_columns) -> str:
             "completed_at" if "completed_at" in project_columns else "NULL AS completed_at",
             "closed_at" if "closed_at" in project_columns else "NULL AS closed_at",
             "close_summary" if "close_summary" in project_columns else "NULL AS close_summary",
+            (
+                "requested_team_size"
+                if "requested_team_size" in project_columns
+                else "NULL AS requested_team_size"
+            ),
         ]
     )
+
+
+def _ensure_project_requested_team_size_column(cur) -> List[str]:
+    cur.execute(
+        "ALTER TABLE project ADD COLUMN IF NOT EXISTS requested_team_size INTEGER"
+    )
+    return _get_table_columns(cur, "project")
 
 
 def _current_employee_identifiers(cur, user) -> List[str]:
@@ -630,6 +643,13 @@ def _project_start_capacity_conflicts(cur, project_id: int) -> List[Dict[str, An
     progress_expr = "t.progress_percent" if "progress_percent" in task_columns else "0"
     start_expr = "t.start_days_from_kickoff" if "start_days_from_kickoff" in task_columns else "0"
 
+    project_start = None
+    project_columns = _get_table_columns(cur, "project")
+    if "project_id" in project_columns and "start_date" in project_columns:
+        cur.execute("SELECT start_date FROM project WHERE project_id = %s", (project_id,))
+        row = cur.fetchone()
+        project_start = row[0] if row else None
+
     employee_columns = _get_table_columns(cur, "employee")
     employee_join = ""
     employee_name_expr = "NULL"
@@ -721,6 +741,20 @@ def _project_start_capacity_conflicts(cur, project_id: int) -> List[Dict[str, An
         current_daily_hours = float(active_workload.get("required_daily_hours") or 0.0)
         planned_peak_hours = max(item["daily_hours_by_day"].values() or [0.0])
         projected_daily_hours = current_daily_hours + planned_peak_hours
+        if project_start:
+            daily_loads: Dict[Any, float] = {}
+            for daily in active_workload.get("daily_loads") or []:
+                day = daily.get("date") if isinstance(daily, dict) else None
+                if not day:
+                    continue
+                daily_loads[day] = daily_loads.get(day, 0.0) + float(daily.get("hours") or 0.0)
+            for relative_day, hours in item["daily_hours_by_day"].items():
+                actual_day = project_start + timedelta(days=int(relative_day))
+                if hasattr(actual_day, "date"):
+                    actual_day = actual_day.date()
+                key = actual_day.isoformat() if hasattr(actual_day, "isoformat") else str(actual_day)
+                daily_loads[key] = daily_loads.get(key, 0.0) + float(hours or 0.0)
+            projected_daily_hours = round(max(daily_loads.values() or [0.0]), 2)
         if projected_daily_hours <= WORKLOAD_DAILY_HOUR_LIMIT:
             continue
         conflicts.append(
@@ -1372,6 +1406,7 @@ def _project_row_to_dict(row):
     completed_at = values[9] if len(values) > 9 else None
     closed_at = values[10] if len(values) > 10 else None
     close_summary = values[11] if len(values) > 11 else None
+    requested_team_size = values[12] if len(values) > 12 else None
     return {
         "project_id": project_id,
         "name": name,
@@ -1385,6 +1420,7 @@ def _project_row_to_dict(row):
         "completed_at": _serialize_date(completed_at),
         "closed_at": _serialize_date(closed_at),
         "close_summary": close_summary or "",
+        "requested_team_size": requested_team_size,
     }
 
 
@@ -3035,7 +3071,7 @@ def save_project(payload: ProjectSaveRequest, user=Depends(get_current_user)):
         task_vector_updates = []
         current_employee = fetch_current_employee(cur, user)
         ensure_project_management_access(cur, current_employee, payload.project_id)
-        project_columns = _get_table_columns(cur, "project")
+        project_columns = _ensure_project_requested_team_size_column(cur)
         project_name_col = _get_project_name_column(project_columns)
         project_budget_col = _get_project_budget_column(project_columns)
         if not project_name_col or "manager_id" not in project_columns:
@@ -3047,6 +3083,8 @@ def save_project(payload: ProjectSaveRequest, user=Depends(get_current_user)):
                 update_data["description"] = (payload.description or "").strip() or None
             if project_budget_col:
                 update_data[project_budget_col] = payload.budget
+            if payload.requested_team_size is not None:
+                update_data["requested_team_size"] = payload.requested_team_size
             set_clause = ", ".join(f"{column} = %s" for column in update_data)
             cur.execute(
                 f"""
@@ -3069,6 +3107,7 @@ def save_project(payload: ProjectSaveRequest, user=Depends(get_current_user)):
                 insert_data["end_date"] = None
             if "deadline" in project_columns:
                 insert_data["deadline"] = None
+            insert_data["requested_team_size"] = payload.requested_team_size or 3
             insert_data["manager_id"] = current_employee.get("employee_id") or current_employee.get("id")
             insert_columns = list(insert_data)
             placeholders = ", ".join(["%s"] * len(insert_columns))

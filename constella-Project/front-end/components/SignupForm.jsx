@@ -244,6 +244,12 @@ function buildSkillGroupsFromSummary(summary = {}) {
   }, {});
 }
 
+function buildFallbackSkillGroups(skills = []) {
+  const groups = createEmptySkillGroups();
+  groups.core_hard_skills = uniqueSkillsByName(skills);
+  return groups;
+}
+
 function flattenSkillGroups(groups) {
   return uniqueSkillsByName(
     SKILL_CATEGORY_KEYS.flatMap((key) => groups?.[key] || [])
@@ -360,6 +366,7 @@ export default function SignupForm({
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       cvExtractAbortRef.current?.abort();
@@ -741,7 +748,26 @@ export default function SignupForm({
         return;
       }
       const summary = data?.summary || {};
-      const nextGroups = buildSkillGroupsFromSummary(summary);
+      let nextGroups = buildSkillGroupsFromSummary(summary);
+      const extractedCount = SKILL_CATEGORY_KEYS.reduce(
+        (total, key) => total + (nextGroups[key]?.length || 0),
+        0
+      );
+      if (!extractedCount && Array.isArray(data?.skills) && data.skills.length) {
+        nextGroups = buildFallbackSkillGroups(data.skills);
+      }
+      if (process.env.NODE_ENV !== "production") {
+        console.info("[cv/extract]", {
+          filename: file.name,
+          skills: data?.skills?.length || 0,
+          summaryCounts: SKILL_CATEGORY_KEYS.reduce((counts, key) => {
+            counts[key] = nextGroups[key]?.length || 0;
+            return counts;
+          }, {}),
+          timing: data?.timing,
+          fallback: data?.fallback,
+        });
+      }
       skillProfileVersionRef.current += 1;
       setExtractedGroups(nextGroups);
       setFeedback("Skills extracted. Review and save them before entering Constella.");
@@ -757,11 +783,12 @@ export default function SignupForm({
     } finally {
       if (
         isMountedRef.current &&
-        cvExtractRequestIdRef.current === requestId &&
-        cvExtractAbortRef.current === controller
+        cvExtractRequestIdRef.current === requestId
       ) {
         setCvLoading(false);
-        cvExtractAbortRef.current = null;
+        if (cvExtractAbortRef.current === controller) {
+          cvExtractAbortRef.current = null;
+        }
       }
     }
   }

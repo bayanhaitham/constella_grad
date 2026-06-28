@@ -546,6 +546,7 @@ def _load_employees_for_capacity(cur, manager_project_ids: List[int]) -> List[Di
                 "workload_hours": workload_hours,
                 "workload_status": workload_status,
                 "workload_tasks": workload["tasks"],
+                "workload_daily_loads": workload.get("daily_loads", []),
                 "workload_percentage": workload_percentage,
                 # Preserve the existing field for older dashboard clients.
                 "status": workload_status,
@@ -895,6 +896,7 @@ def _attach_live_employee_workload(cur, team_capacity: List[Dict[str, Any]]) -> 
                 "workload_hours": required_hours,
                 "workload_status": busy_status,
                 "workload_tasks": workload["tasks"],
+                "workload_daily_loads": workload.get("daily_loads", []),
                 "workload_percentage": round((required_hours / 8.0) * 100),
                 "overload_flag": busy_status == "Overloaded",
                 "status": busy_status,

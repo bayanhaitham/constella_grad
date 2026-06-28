@@ -29,6 +29,7 @@ from app.task_utils import (
     get_task_name_column as _get_task_name_column,
     get_project_name_column as _get_project_name_column,
     get_employee_link_column,
+    project_workload_with_additional_task,
     working_days_left,
     workload_status,
 )
@@ -1348,7 +1349,13 @@ def recommended_assignees(task_id: int, user=Depends(get_current_user)):
             projected_hours = (
                 current_hours
                 if candidate["employee_id"] in current_assignee_ids
-                else round(current_hours + task_daily_hours, 2)
+                else project_workload_with_additional_task(
+                    workload,
+                    task_daily_hours,
+                    start=task.get("start_date"),
+                    deadline=task.get("deadline"),
+                    duration_days=task.get("duration_days") or 1,
+                )
             )
             candidate["workload_hours"] = current_hours
             candidate["workload_status"] = current_status

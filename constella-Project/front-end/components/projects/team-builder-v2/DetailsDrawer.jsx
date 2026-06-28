@@ -4,6 +4,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import MembersPopover from "./MembersPopover";
 import { getSkillName } from "../../../lib/planning";
+import { formatDailyHours, getWorkloadSummary } from "./utils";
 
 export default function DetailsDrawer({
   isOpen,
@@ -73,24 +74,7 @@ export default function DetailsDrawer({
           ) / memberTaskCount
         )
       : 0;
-  const workloadAverage = (() => {
-    if (!assignmentsByMember || assignmentsByMember.size === 0) return 0;
-    const totals = Array.from(assignmentsByMember.values()).map(
-      (list) => list.length
-    );
-    if (!totals.length) return 0;
-    return totals.reduce((sum, value) => sum + value, 0) / totals.length;
-  })();
-  const workloadLabel = (() => {
-    if (!memberTaskCount) return "Low";
-    if (workloadAverage > 0 && memberTaskCount >= workloadAverage * 1.4) {
-      return "High";
-    }
-    if (workloadAverage > 0 && memberTaskCount <= workloadAverage * 0.6) {
-      return "Low";
-    }
-    return "Balanced";
-  })();
+  const workload = getWorkloadSummary(memberAssignments);
   const matchBadge = (percent) => {
     if (percent >= 75) return { label: "Strong Match", tone: "strong" };
     if (percent >= 50) return { label: "Moderate Match", tone: "moderate" };
@@ -289,7 +273,9 @@ export default function DetailsDrawer({
                   </div>
                   <div>
                     <span className="tb2-summary-label">Workload</span>
-                    <span className="tb2-summary-value">{workloadLabel}</span>
+                    <span className="tb2-summary-value">
+                      {workload.label} · {formatDailyHours(workload.dailyHours)}
+                    </span>
                   </div>
                 </>
               ) : null}

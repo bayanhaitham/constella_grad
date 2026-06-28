@@ -1,5 +1,6 @@
 from typing import Dict, List, Literal, Optional, Union
 import logging
+from time import perf_counter
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, constr
@@ -10,7 +11,7 @@ from app.auth_guard import get_current_user
 from app.skill_matching import upsert_employee_skill_vectors
 
 router = APIRouter(prefix="/cv", tags=["CV"])
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error")
 
 class SkillDetailPayload(BaseModel):
     name: constr(min_length=1, max_length=100)
@@ -80,8 +81,16 @@ def extract_cv(
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename.")
 
+    request_started = perf_counter()
     try:
+        read_started = perf_counter()
         file_bytes = file.file.read()
+        logger.info(
+            "CV extract request stage=read_upload duration_ms=%s filename=%s file_bytes=%s",
+            round((perf_counter() - read_started) * 1000),
+            file.filename,
+            len(file_bytes or b""),
+        )
         result = extract_skills_from_bytes(file_bytes, file.filename)
         summary = result.get("summary", {})
 
@@ -100,11 +109,19 @@ def extract_cv(
                 elif isinstance(value, dict) and str(value.get("name", "")).strip():
                     skill_names.add(str(value["name"]).strip())
 
-        return {
+        response = {
             "filename": file.filename,
             "skills": sorted(skill_names),
             **result,
         }
+        logger.info(
+            "CV extract request stage=complete duration_ms=%s filename=%s skills=%s fallback=%s",
+            round((perf_counter() - request_started) * 1000),
+            file.filename,
+            len(skill_names),
+            response.get("fallback"),
+        )
+        return response
     except Exception as exc:
         logger.exception("CV extraction failed for %s", file.filename)
         message = str(exc)

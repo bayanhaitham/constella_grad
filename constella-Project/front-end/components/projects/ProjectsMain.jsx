@@ -366,9 +366,9 @@ const toNumber = (value, fallback) => {
 
 const mapDbTaskToAnalysis = (task) => {
   const startOffset = Math.max(0, toNumber(task.start_days_from_kickoff, 0));
+  const estimatedHours = toNumber(task.estimated_hours, null);
   let duration = toNumber(task.duration_days, null);
   if (!Number.isFinite(duration)) {
-    const estimatedHours = toNumber(task.estimated_hours, null);
     if (Number.isFinite(estimatedHours)) {
       duration = Math.max(1, Math.ceil(estimatedHours / HOURS_PER_DAY));
     } else {
@@ -396,6 +396,9 @@ const mapDbTaskToAnalysis = (task) => {
     skills: Array.isArray(task.skills) ? task.skills.filter(Boolean) : [],
     start_days_from_kickoff: startOffset,
     duration_days: Math.max(1, duration),
+    estimated_hours: Number.isFinite(estimatedHours)
+      ? Math.max(0.5, estimatedHours)
+      : Math.max(1, duration) * HOURS_PER_DAY,
   };
 };
 
@@ -462,6 +465,7 @@ const mapDbProjectToCard = (project) => {
     completedAt: project.completed_at,
     closedAt: project.closed_at,
     closeSummary: project.close_summary || "",
+    requestedTeamSize: toNumber(project?.requested_team_size, 0),
     totalTasks,
     completedTasks,
     teamSize: toNumber(project?.team_size, 0),
@@ -475,6 +479,7 @@ const mapDbProjectToCard = (project) => {
     team: project?.team || null,
     analysis: {
       project_name: project.name,
+      requested_team_size: toNumber(project?.requested_team_size, 0) || undefined,
       analysis: {
         tasks: analysisTasks,
         original_tasks: analysisTasks,
@@ -628,6 +633,7 @@ export default function ProjectsMain() {
     const analysisPayload = payload
       ? { ...payload, project_name: projectName }
       : buildEmptyAnalysis(projectName);
+    const requestedTeamSize = toNumber(payload?.requested_team_size, 3) || 3;
 
     setProjects((prev) => [
       {
@@ -638,6 +644,7 @@ export default function ProjectsMain() {
         progress: 12,
         accent: "purple",
         due: "New",
+        requestedTeamSize,
         analysis: analysisPayload,
       },
       ...prev,
@@ -946,6 +953,10 @@ export default function ProjectsMain() {
       name: target.name,
       description: target.description || "",
       budget: target.budget ?? null,
+      requested_team_size:
+        toNumber(target.requestedTeamSize, 0) ||
+        toNumber(target.analysis?.requested_team_size, 0) ||
+        null,
       tasks: (updated?.analysis?.tasks || []).map((task) => ({
         ...task,
         // The operational task API stores skill names. Required-level objects
@@ -971,6 +982,9 @@ export default function ProjectsMain() {
                 endDate: saved?.end_date ?? project.endDate,
                 deadline: saved?.deadline ?? project.deadline,
                 due: saved?.deadline ? formatDateLabel(saved.deadline) : project.due,
+                requestedTeamSize:
+                  toNumber(saved?.requested_team_size, 0) ||
+                  toNumber(project.requestedTeamSize, 0),
               }
             : project
         )
