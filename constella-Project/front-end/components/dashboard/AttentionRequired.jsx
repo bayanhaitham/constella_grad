@@ -40,7 +40,9 @@ function normalizeAlert(alert) {
     cta: "Review Alert",
     href: alert?.alert_id
       ? `/notifications?openAlert=${alert.alert_id}`
-      : buildProjectHref(alert?.project_id, alert?.task_id),
+      : type.includes("blocked") && alert?.task_id
+        ? `/notifications?resolveTask=${alert.task_id}`
+        : buildProjectHref(alert?.project_id, alert?.task_id),
   };
 }
 

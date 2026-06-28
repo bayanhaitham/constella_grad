@@ -1,0 +1,42 @@
+name: constella
+
+services:
+  backend:
+    build:
+      context: ./back-end
+    env_file:
+      - ./back-end/.env
+    environment:
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      BACKEND_BASE_URL: ${BACKEND_BASE_URL:-http://backend:8000}
+      CHROMA_PERSIST_DIR: ${CHROMA_PERSIST_DIR:-/app/.chroma}
+      TASK_HOURS_PER_DAY: ${TASK_HOURS_PER_DAY:-8}
+      NEXT_PUBLIC_TASK_HOURS_PER_DAY: ${NEXT_PUBLIC_TASK_HOURS_PER_DAY:-8}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - backend_employee_db:/app/employee_db
+      - backend_chroma:/app/.chroma
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./front-end
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_TASK_HOURS_PER_DAY: ${NEXT_PUBLIC_TASK_HOURS_PER_DAY:-8}
+    env_file:
+      - ./back-end/.env
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      NEXT_PUBLIC_TASK_HOURS_PER_DAY: ${NEXT_PUBLIC_TASK_HOURS_PER_DAY:-8}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  backend_employee_db:
+  backend_chroma:

@@ -183,6 +183,31 @@ function canResolveAlert(alert, isManager) {
   return Boolean(isManager && isAlertPending(alert));
 }
 
+function buildTaskBackedAlert(task) {
+  if (!task) return null;
+  const assignees = Array.isArray(task.assignees) ? task.assignees : [];
+  const assigned = assignees[0] || {};
+  const status = String(task.status || "").trim();
+  const isBlocked = status.toLowerCase() === "blocked";
+  return {
+    alert_id: null,
+    alert_type: isBlocked ? "task_blocked" : "task_status_updated",
+    severity: isBlocked ? "high" : "medium",
+    is_resolved: false,
+    status: "open",
+    task_id: task.task_id,
+    project_id: task.project_id,
+    task_name: task.task_name || task.name || "Untitled task",
+    project_name: task.project_name || "",
+    employee_id: assigned.id || assigned.employee_id || task.owner_employee_id || "",
+    employee_name: assigned.name || assigned.full_name || assigned.email || "Not assigned",
+    message: isBlocked
+      ? "Task is blocked and needs project manager review."
+      : "Review this task before resolving.",
+    synthetic: true,
+  };
+}
+
 function buildInboxItems(notifications, alerts) {
   const mappedNotifications = notifications
     .filter((item) => item?.type !== "task_blocked")
@@ -286,6 +311,7 @@ function NotificationsContent() {
   const isManager = isProjectManager(user);
 
   const queryOpenAlert = searchParams?.get("openAlert");
+  const queryResolveTask = searchParams?.get("resolveTask");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -433,6 +459,45 @@ function NotificationsContent() {
     }
   }, [queryOpenAlert, inboxItems, selectedAlert, isManager, router]);
 
+  useEffect(() => {
+    if (!queryResolveTask || selectedAlert || !isManager) return;
+    let cancelled = false;
+
+    async function openTaskResolver() {
+      const existing = inboxItems.find(
+        (item) =>
+          item.source === "alert" &&
+          String(item.raw?.task_id) === String(queryResolveTask) &&
+          canResolveAlert(item.raw, isManager)
+      );
+      if (existing) {
+        openResolveAlert(existing.raw);
+        return;
+      }
+
+      try {
+        const data = await apiClient(`/tasks/${queryResolveTask}`, { method: "GET" });
+        if (cancelled) return;
+        const alert = buildTaskBackedAlert(data?.task);
+        if (alert) {
+          openResolveAlert(alert);
+        } else {
+          router.replace("/notifications");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err?.message || "Unable to load task resolver.");
+          router.replace("/notifications");
+        }
+      }
+    }
+
+    openTaskResolver();
+    return () => {
+      cancelled = true;
+    };
+  }, [queryResolveTask, inboxItems, selectedAlert, isManager, router]);
+
   async function handleMarkRead(notificationId) {
     setMarkingId(notificationId);
     try {
@@ -497,7 +562,7 @@ function NotificationsContent() {
     setReplacementEmployeeId("");
     setExtendedDeadline("");
     setWorkloadActionApplied(false);
-    if (queryOpenAlert) {
+    if (queryOpenAlert || queryResolveTask) {
       router.replace("/notifications");
     }
   }
@@ -651,28 +716,37 @@ function NotificationsContent() {
 
   async function handleConfirmResolve(alertId) {
     setIsResolving(true);
-    setMarkingId(`alert-${alertId}`);
+    setMarkingId(alertId ? `alert-${alertId}` : `task-${selectedAlert?.task_id}`);
     try {
-      const data = await apiClient(`/projects/alerts/${alertId}/resolve`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          resolution_note: resolutionNote,
-          ...(["task_blocked", "task_needs_review"].includes(selectedAlert?.alert_type)
-            ? { next_status: statusDraft || "In Progress" }
-            : {}),
-        }),
-      });
-      const updated = data?.alert;
-      setAlerts((prev) =>
-        prev.map((item) =>
-          String(item.alert_id) === String(alertId) && updated ? updated : item
-        )
-      );
+      if (alertId) {
+        const data = await apiClient(`/projects/alerts/${alertId}/resolve`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            resolution_note: resolutionNote,
+            ...(["task_blocked", "task_needs_review"].includes(selectedAlert?.alert_type)
+              ? { next_status: statusDraft || "In Progress" }
+              : {}),
+          }),
+        });
+        const updated = data?.alert;
+        setAlerts((prev) =>
+          prev.map((item) =>
+            String(item.alert_id) === String(alertId) && updated ? updated : item
+          )
+        );
+      } else if (selectedAlert?.task_id) {
+        await apiClient(`/projects/tasks/${selectedAlert.task_id}/status`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: statusDraft || "In Progress" }),
+        });
+      } else {
+        throw new Error("No alert or task linked to this resolution.");
+      }
       setSelectedAlert(null);
       setResolutionNote("");
       setModalMessage("");
       setTimelineUpdated(false);
-      if (queryOpenAlert) {
+      if (queryOpenAlert || queryResolveTask) {
         router.replace("/notifications");
       }
     } catch (err) {

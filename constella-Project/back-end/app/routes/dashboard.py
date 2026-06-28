@@ -995,8 +995,24 @@ def _load_dw_alerts_and_indicators(
 ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     if not project_keys:
         return [], []
-    cur.execute(
+    alert_columns = _get_table_columns(cur, "alert")
+    live_review_filter = "COALESCE(fa.alert_type, '') <> 'task_needs_review'"
+    if {"project_id", "task_id", "alert_type"}.issubset(alert_columns):
+        live_review_filter = f"""
+          (
+              COALESCE(fa.alert_type, '') <> 'task_needs_review'
+              OR EXISTS (
+                  SELECT 1
+                  FROM alert a
+                  WHERE a.project_id = dp.project_id
+                    AND a.task_id = dt.task_id
+                    AND COALESCE(a.alert_type::text, '') = 'task_needs_review'
+                    AND {_open_alert_condition(alert_columns, "a")}
+              )
+          )
         """
+    cur.execute(
+        f"""
         SELECT fa.alert_fact_id AS alert_id, fa.project_key, dp.project_id,
                dp.project_name, dt.task_id, dt.task_name,
                fa.alert_type, fa.severity, fa.status, fa.alert_count,
@@ -1007,6 +1023,7 @@ def _load_dw_alerts_and_indicators(
         LEFT JOIN dw.dim_date dd ON dd.date_key = fa.date_key
         WHERE fa.project_key = ANY(%s)
           AND LOWER(COALESCE(fa.status, 'open')) NOT IN ('resolved', 'closed')
+          AND {live_review_filter}
         ORDER BY CASE LOWER(COALESCE(fa.severity, 'medium'))
                    WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3
                  END,
@@ -1037,6 +1054,60 @@ def _load_dw_alerts_and_indicators(
     return alerts, _dict_rows(cur)
 
 
+def _merge_dashboard_alerts(
+    warehouse_alerts: List[Dict[str, Any]],
+    live_alerts: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Prefer live operational alerts, then add warehouse-only alert facts."""
+    merged: List[Dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def key_for(alert: Dict[str, Any]) -> tuple[str, str, str]:
+        return (
+            str(alert.get("alert_type") or alert.get("type") or ""),
+            str(alert.get("project_id") or ""),
+            str(alert.get("task_id") or ""),
+        )
+
+    for alert in live_alerts:
+        key = key_for(alert)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(alert)
+
+    for alert in warehouse_alerts:
+        key = key_for(alert)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(alert)
+
+    return merged
+
+
+def _build_blocked_task_alerts(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    alerts: List[Dict[str, Any]] = []
+    for task in tasks:
+        if _status_key(task.get("status")) != "blocked":
+            continue
+        alerts.append(
+            {
+                "alert_id": None,
+                "alert_type": "task_blocked",
+                "severity": "high",
+                "project_name": task.get("project_name") or "",
+                "task_name": task.get("name") or "Untitled task",
+                "message": "Task is blocked and needs project manager review.",
+                "alert_date": task.get("updated_at") or task.get("deadline"),
+                "project_id": task.get("project_id"),
+                "task_id": task.get("task_id"),
+                "alert_count": 1,
+            }
+        )
+    return alerts
+
+
 def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
     projects = _load_dw_manager_projects(cur, manager_id)
     completed_statuses = {"completed", "complete", "done", "closed"}
@@ -1056,6 +1127,29 @@ def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
     skill_gaps = _load_dw_skill_gaps(cur, active_project_keys)
     most_available_skills = _load_dw_available_skills(cur, active_project_keys)
     warehouse_alerts, monitoring_indicators = _load_dw_alerts_and_indicators(cur, active_project_keys)
+    active_project_ids = [
+        int(project["project_id"])
+        for project in active_projects
+        if project.get("project_id") is not None
+    ]
+    live_alerts = _load_alerts_for_projects(cur, active_project_ids)
+    active_project_names = {
+        int(project["project_id"]): project.get("name") or project.get("project_name") or ""
+        for project in active_projects
+        if project.get("project_id") is not None
+    }
+    live_tasks = _load_tasks_for_projects(cur, active_project_ids)
+    for task in live_tasks:
+        try:
+            task_project_id = int(task.get("project_id"))
+        except Exception:
+            task_project_id = None
+        task["project_name"] = active_project_names.get(task_project_id, "")
+    blocked_task_alerts = _build_blocked_task_alerts(tasks + live_tasks)
+    delivery_alerts = _merge_dashboard_alerts(
+        warehouse_alerts,
+        live_alerts + blocked_task_alerts,
+    )
 
     tasks_by_project: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     for task in tasks:
@@ -1194,7 +1288,7 @@ def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
         if team_capacity
         else 0
     )
-    open_alert_count = sum(int(alert.get("alert_count") or 1) for alert in warehouse_alerts)
+    open_alert_count = sum(int(alert.get("alert_count") or 1) for alert in delivery_alerts)
 
     ai_insights = []
     if projects_at_risk:
@@ -1215,13 +1309,14 @@ def _manager_dashboard_from_dw(cur, manager_id: str) -> Dict[str, Any]:
             "severity": alert.get("severity") or "medium",
             "project_name": alert.get("project_name") or "",
             "task_name": alert.get("task_name") or "",
-            "description": f"{alert.get('alert_type') or 'Alert'} ({int(alert.get('alert_count') or 1)})",
+            "description": alert.get("message")
+            or f"{alert.get('alert_type') or 'Alert'} ({int(alert.get('alert_count') or 1)})",
             "created_at": _serialize_date(alert.get("alert_date")),
             "project_id": alert.get("project_id"),
             "task_id": alert.get("task_id"),
             "count": int(alert.get("alert_count") or 1),
         }
-        for alert in warehouse_alerts
+        for alert in delivery_alerts
     ]
     alerts.extend(
         {

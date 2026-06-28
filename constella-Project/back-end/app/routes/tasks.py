@@ -11,9 +11,9 @@ from app.auth_guard import get_current_user
 from app.db import get_connection, release_connection
 from app.dw import refresh_dw_safely
 from app.permissions import (
-    can_view_task,
     ensure_project_management_access,
     ensure_task_move_access,
+    ensure_task_view_access,
     fetch_current_employee,
     get_accessible_project_ids,
     get_role_name_select_expression,
@@ -923,6 +923,25 @@ def create_task(payload: TaskCreateRequest, user=Depends(get_current_user)):
     except Exception as exc:
         conn.rollback()
         raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"}) from exc
+    finally:
+        cur.close()
+        release_connection(conn)
+
+
+@router.get("/{task_id}")
+def get_task(task_id: int, user=Depends(get_current_user)):
+    conn = get_connection()
+    if conn is None:
+        raise HTTPException(status_code=500, detail={"code": "SERVER_ERROR"})
+    cur = conn.cursor()
+    try:
+        employee = fetch_current_employee(cur, user)
+        project_id = _fetch_task_project_id(cur, task_id)
+        if is_project_manager(employee):
+            ensure_project_management_access(cur, employee, project_id)
+        else:
+            ensure_task_view_access(cur, employee, task_id)
+        return {"task": _task_detail(cur, task_id)}
     finally:
         cur.close()
         release_connection(conn)
